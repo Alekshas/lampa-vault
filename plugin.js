@@ -146,15 +146,25 @@
         return {space:'Не хватило места',full:'Нет места на NAS',quota:'Лимит места',access:'Нет прав записи'}[t.failure] || 'Ошибка загрузки';
     }
     function recovery(t){
+        if(t.selectionStuck)return 'Повторите докачку или проверьте очередь qBittorrent';
         if(t.state==='missingFiles')return 'Проверьте путь к файлам в qBittorrent';
         if(t.failure==='space' || t.failure==='full')return 'Проверьте свободное место и возобновите раздачу';
         if(t.failure==='quota')return 'Проверьте квоту каталога загрузок';
         if(t.failure==='access')return 'Проверьте доступ qBittorrent к папке загрузок';
         return 'Проверьте журнал qBittorrent';
     }
-    function resumeDownload(h,done,fail){
-        call('resume',{hash:h},function(){
-            note('Запрос передан в qBittorrent');
+    function retryLabel(t){
+        return preview?'':t.selectionStuck?'Повторить докачку':t.state==='error'?'Возобновить':'';
+    }
+    function selectionMessage(t){
+        if(!t || !t.state)return 'Выбор передан в qBittorrent';
+        if(t.selectionStuck)return 'Докачка не началась. Откройте «Раздачи» для повтора';
+        if(t.speed>0 && !problem(t) && /^(downloading|forcedDL)$/.test(t.state))return 'Идёт загрузка выбранных файлов';
+        return releaseStatus(t);
+    }
+    function resumeDownload(t,done,fail){
+        call('resume',t.selectionStuck?{hash:t.hash,retrySelection:true}:{hash:t.hash},function(result){
+            note(result.state?selectionMessage(result):'Запрос передан в qBittorrent');
             done();
         },fail);
     }
@@ -175,6 +185,7 @@
         if(t.state==='moving')return 'Перемещение';
         if(t.state==='allocating')return 'Выделение места';
         if(/^(forcedMetaDL|metaDL)$/.test(t.state))return 'Получаю список файлов';
+        if(t.selectionStuck)return availableSpace<0?deficit(-availableSpace):'Докачка не началась';
         if(t.progress===1)return 'На NAS';
         if(/^(stopped|paused)/.test(t.state))return compact?'':'Пауза · '+pct(t.progress);
         if(t.left>0 && availableSpace<0)return deficit(-availableSpace);
@@ -186,6 +197,7 @@
     }
     function state(t) {
         if (problem(t)) return problem(t)+' · '+pct(t.progress);
+        if (t.selectionStuck || t.state==='queuedDL' || t.state==='stalledDL' || /^checking/.test(t.state))return releaseStatus(t);
         if (t.state==='moving') return 'Перемещение';
         if (t.pick) return /^(stopped|paused)/.test(t.state) ? 'Выбрать серии' : 'Получаю список файлов';
         if (t.progress===1) return 'На NAS';
@@ -331,13 +343,17 @@
         var chosen=rows.filter(function(t){return !t.pick;});
         var failed=chosen.filter(problem);
         if(failed.length)return problem(failed[0]);
+        if(chosen.some(function(t){return t.selectionStuck;}))return 'Докачка не началась';
+        if(chosen.some(function(t){return /^checking/.test(t.state);}))return 'Проверка файлов';
+        if(chosen.some(function(t){return t.state==='moving';}))return 'Перемещение';
         var left=chosen.filter(function(t){return t.progress<1;});
         if(left.length){
+            if(left.every(function(t){return t.state==='queuedDL';}))return 'В очереди';
+            if(left.every(function(t){return t.state==='stalledDL';}))return 'Ожидание данных';
             var paused=left.every(function(t){return /^(paused|stopped)/.test(t.state);});
             return (paused?'Пауза':'Загрузка')+(left.length===1?' · '+pct(left[0].progress):'');
         }
-        if(chosen.some(function(t){return t.state==='moving';}))return 'Перемещение';
-        if(chosen.some(function(t){return t.ready<t.total || /^checking/.test(t.state);}))return 'Проверка файлов';
+        if(chosen.some(function(t){return t.ready<t.total;}))return 'Файлы недоступны';
         return '';
     }
     // Count playable slots and find the last selected episode in one pass.
@@ -2214,7 +2230,7 @@
                 var other=t.files.filter(function(f){return f.video && !f.priority;}).length;
                 var first=files[0], amount=volume(t.size);
                 var stateLabel=releaseStatus(t);
-                if(stateLabel==='На NAS' && ready<files.length)stateLabel='Проверка файлов';
+                if(stateLabel==='На NAS' && ready<files.length)stateLabel='Файлы недоступны';
                 var desc=stateLabel+' · '+amount;
                 if(other)desc+=' · Ещё '+counted(other,'файл','файла','файлов');
                 var o=card(releaseTitle(t),desc,function(){
@@ -2226,6 +2242,7 @@
                     o.more=function(){taskIndex=i;pickMore(t.hash);};
                     o.hint='Удерживайте ОК, чтобы докачать серии   ·   '+t.name;
                 }
+                if(t.selectionStuck)o.hint=recovery(t);
                 if(problem(t))o.hint=problem(t)+' · '+recovery(t);
                 if(t.progress<1)o.bar=pct(t.progress);
                 if(!tv && files.length===1){
@@ -2251,12 +2268,12 @@
                 if(!t)return releases();
                 var options=[], files=t.files.filter(function(f){return f.video && f.priority;}).sort(sortFiles);
                 var film=!tv && files.length===1;
-                var retry=!preview && t.state==='error';
-                if(retry)options.push(card('Возобновить',releaseStatus(t)+' · '+pct(t.progress),function(){
+                var retry=retryLabel(t);
+                if(retry)options.push(card(retry,releaseStatus(t)+' · '+pct(t.progress),function(){
                     if(busy || closed)return;
                     busy=true;
                     foot.text('Передаю запрос в qBittorrent…');
-                    resumeDownload(h,function(){
+                    resumeDownload(t,function(){
                         busy=false;
                         if(!closed)releases();
                     },function(msg){busy=false;if(!closed){describe();note(msg);}});
@@ -2388,10 +2405,10 @@
                     if(!chosen.some(function(f){return f.video;}))return note('Отметьте хотя бы одно видео');
                     busy=true;
                     foot.text('Передаю выбор на NAS…');
-                    call('choose',{hash:h,ids:chosen.map(function(f){return f.id;}),selection:picker?picker.selection:undefined},function(){
+                    call('choose',{hash:h,ids:chosen.map(function(f){return f.id;}),selection:picker?picker.selection:undefined},function(result){
                         busy=false;
                         if(closed)return;
-                        note('Загрузка выбранных файлов запущена');
+                        note(selectionMessage(result));
                         if(!picker && !proposed)return reload();
                         close();back(where);refresh(function(){invalidate();});
                     },function(msg){
@@ -2612,7 +2629,11 @@
                 var f=v.f;
                 if(f.url)return progressText(saved(v.t,f))||'▶ Смотреть';
                 if(problem(v.t))return (f.progress===1?'Недоступно': 'Ошибка')+' · '+pct(f.progress);
-                if(f.progress===1)return 'Проверка файла';
+                if(/^checking/.test(v.t.state))return 'Проверка файла';
+                if(f.progress===1)return 'Файл недоступен';
+                if(v.t.selectionStuck)return 'Докачка не началась';
+                if(v.t.state==='queuedDL')return 'В очереди';
+                if(v.t.state==='stalledDL')return 'Ожидание данных · '+pct(f.progress);
                 return (/^(paused|stopped)/.test(v.t.state)?'Пауза':f.progress?'Загрузка':'Ожидание')+' · '+pct(f.progress);
             }
             function highlight(){
@@ -2792,7 +2813,7 @@
                         if(!current)return releases();
                         taskIndex=locate(tasks,'hash',page.owner);
                         // If retry disappears after an external start, never move focus to Delete.
-                        if(page.retry!==(!preview && current.state==='error'))return taskPage(page.owner,top);
+                        if(page.retry!==retryLabel(current))return taskPage(page.owner,top);
                         if(page.mode==='task')root.find('.ln-header span').text(taskCaption(current,
                             current.files.filter(function(f){return f.video && f.priority;}).length));
                     }
@@ -3035,9 +3056,9 @@
                 return openSeasons(groupKey(t),where,null,null,false,{task:t,title:label,
                     selection:selection,back:t.pick?abandon:cancel});
             }
-            if(!preview && !t.pick && !more && t.state==='error'){
-                rows.push({title:'Возобновить',subtitle:statLine(t),onSelect:function(){
-                    resumeDownload(h,function(){back(where);refresh();},fail);
+            if(!t.pick && !more && retryLabel(t)){
+                rows.push({title:retryLabel(t),subtitle:statLine(t),onSelect:function(){
+                    resumeDownload(t,function(){back(where);refresh();},fail);
                 }});
             }
             if(!preview && !t.pick && !more && !problem(t) && t.files.some(function(f){return f.video && f.priority===0;})){
@@ -3060,7 +3081,7 @@
                         var ids=options.filter(function(a){return a.checked;}).map(function(a){return a.id;});
                         if(!ids.length)return abandon();
                         back(where);
-                        call('choose',{hash:h,ids:ids,selection:selection},function(){note('Загрузка выбранных файлов запущена');refresh(function(){invalidate();});},fail);
+                        call('choose',{hash:h,ids:ids,selection:selection},function(result){note(selectionMessage(result));refresh(function(){invalidate();});},fail);
                     }});
             }
             t.files.sort(sortFiles);
@@ -3081,7 +3102,9 @@
                         playlist.push(item);playableFiles.push(f);
                         if(resumeId===f.id)resumeItem=item;
                     }
-                    var info=f.url ? 'Смотреть с NAS' : problem(t) ? problem(t)+' · '+pct(f.progress) : f.progress===1 ? 'Проверка файла' : pct(f.progress);
+                    var info=f.url ? 'Смотреть с NAS' : problem(t) ? problem(t)+' · '+pct(f.progress) :
+                        /^checking/.test(t.state) ? 'Проверка файла' : f.progress===1 ? 'Файл недоступен' :
+                        t.selectionStuck || t.state==='queuedDL' ? releaseStatus(t) : pct(f.progress);
                     var status=saved(t,f);
                     if(f.url && started(status))info=progressText(status);
                     if(display!==title)info+=' · '+safe(title);

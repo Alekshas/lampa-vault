@@ -195,7 +195,7 @@ assert.equal(format('Show.S02E10.1080p.mkv','ln-tv-223','Show'),'Сезон 2 ·
 assert.equal(format('03.mkv','ln-tv-223','Show/Season 2'),'Сезон 2 · Серия 3');
 assert.equal(format('01. Film.mp4','ln-movie-223','Show'),'01. Film.mp4');
 let testApi;
-vm.runInNewContext(f.replace('    boot();','    boot();testApi({readBudget,releaseStatus,spoilerMask,leadResume,torrentLabel,seasonGroups,seasonQueue,playReady,cardActions,summary,continuation,manageHistory,oldProgress,shortStatus,enterTask,directMovie,downloads,details,setCache:function(a){cache=a;}});'),{window:{Lampa:L,jQuery:$mock,appready:true},document:{addEventListener(){}},location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,setInterval(){},setTimeout,clearTimeout,testApi:v=>testApi=v});
+vm.runInNewContext(f.replace('    boot();','    boot();testApi({readBudget,releaseStatus,selectionMessage,retryLabel,spoilerMask,leadResume,torrentLabel,seasonGroups,seasonQueue,playReady,cardActions,summary,continuation,manageHistory,oldProgress,shortStatus,enterTask,directMovie,downloads,details,setCache:function(a){cache=a;}});'),{window:{Lampa:L,jQuery:$mock,appready:true},document:{addEventListener(){}},location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,setInterval(){},setTimeout,clearTimeout,testApi:v=>testApi=v});
 const draft={hash,key:'ln-movie-1',pick:true,name:'Test',progress:0,state:'stoppedDL'};
 const series={hash,key:'ln-tv-123',pick:false,progress:.4,ready:3,total:11,state:'downloading'};
 const movie={hash,key:'ln-movie-2',pick:false,progress:1,ready:1,total:1,files:[{video:true,url:'ok',progress:1,priority:1}]};
@@ -207,6 +207,26 @@ assert.equal(testApi.shortStatus([{...series,state:'error'}]),'Ошибка за
 assert.equal(testApi.shortStatus([movie,draft]),'');
 assert.equal(testApi.shortStatus([draft]),'');
 assert.equal(testApi.shortStatus([movie]),'');
+{
+    const stuck={...series,state:'queuedUP',selectionStuck:true,speed:0,left:5};
+    assert.equal(testApi.shortStatus([movie,stuck]),'Докачка не началась');
+    assert.equal(testApi.releaseStatus(stuck),'Докачка не началась');
+    assert.equal(testApi.retryLabel(stuck),'Повторить докачку');
+    assert.match(testApi.selectionMessage(stuck),/Докачка не началась/);
+    for(const [state,label] of [['queuedDL','В очереди'],['stalledDL','Ожидание данных'],['checkingDL','Проверка файлов']]){
+        let task={...series,state,speed:0};
+        assert.equal(testApi.shortStatus([task]),label);
+        assert.equal(testApi.retryLabel(task),'');
+        assert.ok(testApi.selectionMessage(task).startsWith(label));
+    }
+    assert.equal(testApi.retryLabel({...series,state:'stoppedDL'}),'');
+    assert.equal(testApi.retryLabel({...series,state:'error'}),'Возобновить');
+    assert.match(testApi.selectionMessage({...series,speed:100}),/Идёт загрузка/);
+    assert.doesNotMatch(testApi.selectionMessage({ok:true}),/запущена|Идёт/);
+    testApi.readBudget({free:4096,pendingBytes:5120});
+    assert.equal(testApi.releaseStatus(stuck),'Освободите 1 КБ');
+    testApi.readBudget({free:null});
+}
 assert.equal(testApi.directMovie(movie,false,true).url,'ok');
 assert.equal(testApi.directMovie(movie,false,false),null);
 assert.equal(testApi.directMovie({...movie,key:'ln-tv-2'},false,true),null);
@@ -773,7 +793,8 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
                 data={...sample.find(t=>t.hash===reviewHash),token:'mock'};
             }
             if(this.url.endsWith('/resume')){
-                assert.deepEqual(d,{hash:a.hash});data.state='downloading';delete data.failure;data={ok:true};
+                assert.deepEqual(d,data.selectionStuck?{hash:a.hash,retrySelection:true}:{hash:a.hash});
+                data.state='downloading';delete data.failure;delete data.selectionStuck;data={ok:true};
             }
             if(this.url.endsWith('/choose')){
                 chosenFiles=d;
@@ -863,6 +884,13 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     assert.match(focus.find('small').text(),/Не хватило места.*44%/);
     press();assert.equal(mode(),'releases');assert.equal(sample[0].state,'downloading');
     timer();press();assert.equal(grid().items.length,2);
+    controller.back();controller.back();
+    Object.assign(sample[0],{state:'queuedUP',selectionStuck:true,speed:0});
+    open(tv,'content',null,null,true);press();
+    assert.equal(tile(),'Повторить докачку');
+    assert.match(focus.find('small').text(),/Докачка не началась/);
+    press();assert.equal(mode(),'releases');assert.equal(sample[0].state,'downloading');
+    timer();press();assert.equal(tile(),'Назначить сезон');
     controller.back();controller.back();
     {
         const row=sample[0],file=row.files[1],ref={hash:row.hash,id:1};
