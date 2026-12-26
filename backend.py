@@ -889,10 +889,12 @@ class ZidooTracker:
 
     def clear(self):
         self.smb = self.key = self.last = self.name = None
+        self.paused_rev = None
         self.rev = 0
 
     def begin(self, key, path, old):
         self.key = key
+        self.paused_rev = None
         self.rev = old.get('rev', 0)
         self.last = None
         self.name = path[len(ZIDOO_SMB_ROOT+'/'+key[0]+'/'):] if path.startswith('/mnt/smb/') else None
@@ -906,6 +908,9 @@ class ZidooTracker:
             row = db.execute('SELECT rev,seconds,duration FROM progress WHERE torrent=? AND file=?',
                              (h,i)).fetchone()
             rev = row[0] if row else 0
+            if final and self.paused_rev is not None and rev != self.paused_rev:
+                # Another player returned while the Zidoo picture was frozen.
+                return 'conflict'
             if rev != self.rev:
                 if manual_revision(db,h,i) > self.rev:
                     return 'conflict'
@@ -940,8 +945,19 @@ class ZidooTracker:
         with LOCK:
             if self.key is None:
                 self.begin(key,path,history(key[0]).get(str(key[1]), {}))
+            if self.smb and not playing and self.last and self.paused_rev is None:
+                # A pause discovered at startup has no preceding live sample.
+                # Never save that stale picture over a different player's exit.
+                rev = history(key[0]).get(str(key[1]), {}).get('rev',0)
+                if (rev == self.rev and seconds >= 5 and duration == self.last[1]
+                        and data['video'].get('status') == 0):
+                    self.last = (seconds,duration)
+                    self.store()
+                    rev = self.rev
+                self.paused_rev = rev
             if not playing or seconds < 5:
                 return 'waiting'
+            self.paused_rev = None
             self.last = (seconds, duration)
             return self.store()
 
@@ -969,9 +985,11 @@ def sync_before_return(d):
 def zidoo_worker(host):
     global ZIDOO_STATE, ACTIVE_TRACKER
     tracker = ACTIVE_TRACKER = ZidooTracker()
-    # Sleep indefinitely until this server starts a session. No idle polls.
+    # Native SMB playback survives a server restart. HTTP tickets do not.
+    # Only a configured SMB player needs discovery outside an explicit launch.
+    discover = smb_enabled() and not PREVIEW
     failures=idle=0
-    delay=None
+    delay=0 if discover else None
     while True:
         if ZIDOO_WAKE.wait(delay):
             idle=failures=0
@@ -982,12 +1000,13 @@ def zidoo_worker(host):
             failures=0
             idle=idle+1 if state=='idle' else 0
             # One grace sample covers the gap between consecutive episodes.
-            delay=None if idle>=2 else INTERVAL
+            delay=(max(60,INTERVAL) if discover else None) if idle>=2 else INTERVAL
         except Exception as exc:
             state='unavailable'
             failures+=1
-            delay=None if failures>=4 else min(120,INTERVAL*(2**failures))
-            if delay is None:
+            delay=min(120,INTERVAL*(2**min(failures,4)))
+            if failures>=4:
+                delay=120 if discover else None
                 with ZIDOO_CONTROL:
                     tracker.clear()
             if ZIDOO_STATE!=state:

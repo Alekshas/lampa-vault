@@ -395,6 +395,45 @@ class Test(unittest.TestCase):
         self.assertEqual(b.history(h)['2']['time'],555)
         self.assertEqual(track.observe(self.point(d)),'tracking')
 
+    def test_smb_restart_gap_and_native_next_without_launch(self):
+        _, (a,c,_)=self.smb_fixture()
+        samples=[self.point(a,currentPosition=1362000),dict(status=806),dict(status=806),
+                 self.point(c,currentPosition=503000)]
+        with patch.object(b,'ZIDOO_WAKE') as wake,patch.object(b,'zidoo_status',side_effect=samples), \
+                patch.object(b,'zidoo_request') as control,patch.object(b,'INTERVAL',10):
+            wake.wait.side_effect=[False]*4+[KeyboardInterrupt]
+            self.assertRaises(KeyboardInterrupt,b.zidoo_worker,b.ZIDOO_HOST)
+            self.assertEqual([x.args[0] for x in wake.wait.call_args_list],[0,10,10,60,10])
+            self.assertEqual(b.history(h)['2']['time'],503)
+            self.assertEqual(b.history(h)['0']['percent'],99)
+            control.assert_not_called()
+
+    def test_smb_discovery_recovers_after_outage(self):
+        _, (a,_,_)=self.smb_fixture()
+        with patch.object(b,'ZIDOO_WAKE') as wake,patch.object(b,'INTERVAL',10), \
+                patch.object(b,'zidoo_status',side_effect=[TimeoutError]*5+[self.point(a)]):
+            wake.wait.side_effect=[False]*6+[KeyboardInterrupt]
+            self.assertRaises(KeyboardInterrupt,b.zidoo_worker,b.ZIDOO_HOST)
+            self.assertEqual([x.args[0] for x in wake.wait.call_args_list],[0,20,40,80,120,120,10])
+            self.assertEqual(b.history(h)['0']['time'],463)
+
+    def test_smb_paused_restart_and_handoff(self):
+        _, (a,_,_)=self.smb_fixture()
+        track=b.ZidooTracker()
+        paused=self.point(a,status=0,currentPosition=503000)
+        first=b.dispatch('progress',self.player_return(6))
+        track.observe(paused)
+        track.observe(dict(status=806))
+        self.assertEqual(b.history(h)['0'],first)
+        track.observe(self.point(a,currentPosition=498000))
+        track.observe(paused)
+        latest=b.history(h)['0']
+        self.assertEqual(latest['time'],503)
+        other=b.dispatch('progress',self.player_return(643,latest['rev']))
+        track.observe(paused)
+        track.observe(dict(status=806))
+        self.assertEqual(b.history(h)['0'],other)
+
     def test_smb_exact_file_only(self):
         _, (a,c,d)=self.smb_fixture()
         track=b.ZidooTracker()
