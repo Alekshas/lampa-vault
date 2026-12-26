@@ -1,4 +1,4 @@
-# Lampa NAS 2.0.0-beta.19 для lampa.mx · Portainer / Docker Standalone
+# Lampa Vault 2.0.0-beta.19 для lampa.mx · Portainer / Docker Standalone
 # В отдельном стеке lampa-nas запускается один контейнер. Lampac не нужен.
 # До Deploy импортируйте .tar из комплекта в Images → Import на этом NAS.
 #

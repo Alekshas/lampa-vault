@@ -1314,7 +1314,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
         boot({...w,__lampaNAS2:false,Lampa:{...w.Lampa,Plugins}},'client.test');
     }
     install([foreign,entry]);
-    assert.deepEqual(entry,{url,name:'Lampa NAS 2.0',status:1});
+    assert.deepEqual(entry,{url,name:'Lampa Vault',status:1});
     assert.deepEqual(foreign,{url:other+'/lampa-nas.js',status:1});
     entry.name='Мой NAS';
     install([entry]);

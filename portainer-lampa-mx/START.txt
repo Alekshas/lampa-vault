@@ -1,4 +1,4 @@
-Lampa NAS 2.0.0-beta.19 для lampa.mx
+Lampa Vault 2.0.0-beta.19 для lampa.mx
 Portainer · Docker Standalone · qBittorrent 5.x
 
 1. Распакуйте ZIP. В папке images выберите ОДИН образ для процессора NAS.

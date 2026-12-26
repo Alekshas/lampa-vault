@@ -2,10 +2,11 @@
     'use strict';
     // The distributed plugin is configured by its server at request time.
     var config=/*NAS_V2_CONFIG*/null;
+    var pluginName='Lampa Vault';
     var page=location.protocol+'//'+location.host;
     if(window.__lampaNAS1 || window.__lampaNAS2)return;
     if(config && config.origins.indexOf(page)<0){
-        if(window.Lampa && window.Lampa.Noty)window.Lampa.Noty.show('Lampa NAS 2.0 · адрес Lampa не разрешён на сервере');
+        if(window.Lampa && window.Lampa.Noty)window.Lampa.Noty.show(pluginName+' · адрес Lampa не разрешён на сервере');
         return;
     }
     var origin=config ? config.server : page;
@@ -125,12 +126,12 @@
         x.onload=function(){
             var res;
             try { res=JSON.parse(x.responseText); }
-            catch(e) { error('Нет ответа Lampa NAS. Проверьте контейнеры.'); return; }
+            catch(e) { error('Нет ответа от '+pluginName+'. Проверьте контейнеры.'); return; }
             if(x.status!==200 || res.error) return error(res.error || 'Ошибка NAS');
             if(reading && /^(add|choose|discard|resume|delete|progress|season)$/.test(route))reading.dirty=true;
             ok(res);
         };
-        x.onerror=x.ontimeout=function(){error('Нет соединения с Lampa NAS');};
+        x.onerror=x.ontimeout=function(){error('Нет соединения с '+pluginName);};
         x.send(JSON.stringify(data));
         return x;
     }
@@ -3190,16 +3191,17 @@
         try{x.open('GET',a.href,true);x.responseType='blob';x.timeout=16000;x.send();}
         catch(e){network();}
     }
-    // Lampa stores a manually added URL without a name. Never add, enable or
-    // rename a user's entry, or persist an ambiguous match.
+    // Keep the installed URL, custom names and disabled entries. Only migrate
+    // an unambiguous entry with an empty name or the previous default.
     function nameExtension(){
         if(!config || !L.Plugins || !L.Plugins.get || !L.Plugins.save)return;
         try{
             var matches=L.Plugins.get().filter(function(row){
                 return row && row.url===origin+'/lampa-nas.js';
             });
-            if(matches.length!==1 || matches[0].name || !matches[0].status)return;
-            matches[0].name='Lampa NAS 2.0';
+            if(matches.length!==1 || !matches[0].status)return;
+            if(matches[0].name && matches[0].name!=='Lampa NAS 2.0')return;
+            matches[0].name=pluginName;
             L.Plugins.save(matches[0]);
         }catch(e){ /* Older extension managers may expose read-only entries. */ }
     }
@@ -3412,7 +3414,7 @@
         nameExtension();
         if(L.SettingsApi && L.SettingsApi.addParam)L.SettingsApi.addParam({
             component:'interface',param:{name:spoilerSetting,type:'trigger',default:true},
-            field:{name:'Lampa NAS · Скрывать спойлеры',
+            field:{name:pluginName+' · Скрывать спойлеры',
                 description:'Размывать кадры следующих серий в списке и при выборе файлов на этом устройстве'}
         });
         document.addEventListener('visibilitychange',visibleAgain);

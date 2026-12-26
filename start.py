@@ -1,4 +1,4 @@
-"""Lampa NAS extension and media service. Lampac runs independently."""
+"""Lampa Vault extension and media service. Lampac runs independently."""
 import http.client
 import ipaddress
 import json
@@ -17,7 +17,7 @@ def preserve_history(path):
     snapshot=path.with_name('history-v2.before-beta.3.sqlite3')
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
         if db.execute('PRAGMA quick_check').fetchall()!=[('ok',)]:
-            raise RuntimeError('Invalid Lampa NAS history')
+            raise RuntimeError('Invalid Lampa Vault history')
         # A fresh or mis-mounted DB must not silently replace the working one.
         for table in ('progress','seasons','manual_changes','imports'):
             db.execute('SELECT 1 FROM '+table+' LIMIT 1')
@@ -28,7 +28,7 @@ def preserve_history(path):
             with closing(sqlite3.connect(target)) as backup:
                 db.backup(backup)
                 if backup.execute('PRAGMA quick_check').fetchall()!=[('ok',)]:
-                    raise RuntimeError('Invalid Lampa NAS backup')
+                    raise RuntimeError('Invalid Lampa Vault backup')
             os.link(target,snapshot)
         print('NAS history snapshot ready',flush=True)
 

@@ -1,4 +1,4 @@
-"""Lampa NAS. Only fixed Docker services, no writes to the media tree."""
+"""Lampa Vault. Only fixed Docker services, no writes to the media tree."""
 import http.client
 import ipaddress
 import sqlite3
@@ -268,7 +268,7 @@ def get(h):
     if not rows:
         return None
     check(len(rows) == 1 and rows[0]['hash'] == h and owned(rows[0]),
-          'Раздача уже существует вне Lampa NAS. Ничего не изменено.')
+          'Раздача уже существует вне Lampa Vault. Ничего не изменено.')
     return rows[0]
 
 # The initial test film was added manually, before cards were available.
@@ -1109,7 +1109,7 @@ def delete_targets(key, hashes, card=False):
     for h in hashes:
         t = by_hash[h]
         check(owned(t) and PICK not in flags(t) and (snapshot(t)['key'] or 'hash-'+h)==key,
-              'Можно удалить только загрузки этой карточки, добавленные через Lampa NAS')
+              'Можно удалить только загрузки этой карточки, добавленные через Lampa Vault')
         check(sum(bool(re.fullmatch('ln-(movie|tv)-[0-9]+', tag)) for tag in flags(t)) <= 1,
               'У раздачи несколько карточек. Проверьте метки в qBittorrent.')
         check(not ACTIVE_TRACKER or not ACTIVE_TRACKER.key or ACTIVE_TRACKER.key[0] != h,
@@ -1398,5 +1398,5 @@ if __name__ == '__main__':
             threading.Thread(target=picker_worker,daemon=True,name='picker').start()
     except (OSError, sqlite3.Error) as e:
         raise SystemExit('NAS history unavailable: '+type(e).__name__)
-    print('Lampa NAS', VERSION, 'QBT_PASSWORD set' if PASSWORD else 'QBT_PASSWORD missing: set it in Portainer', flush=True)
+    print('Lampa Vault', VERSION, 'QBT_PASSWORD set' if PASSWORD else 'QBT_PASSWORD missing: set it in Portainer', flush=True)
     ThreadingHTTPServer(('127.0.0.1', 8789), Handler).serve_forever()
