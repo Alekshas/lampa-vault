@@ -36,7 +36,7 @@ async function session(source,model,origin=client,link={}){
   const events={};
   const L={Activity:{},Menu:{addButton(){}},Listener:{follow(){}},Controller:{toggle(){}},Noty:{show(){}},
       Player:{listener:{follow:(n,fn)=>events[n]=fn},play(v){play=v},playlist(v){queue=v}},Utils:{hash:x=>x},
-      Timeline:{listener:{follow:(n,fn)=>update=fn},view:hash=>({hash})}};
+      Timeline:{listener:{follow:(n,fn)=>update=fn},view:hash=>({hash,...link.roads?.[hash]})}};
   const window={Lampa:L,appready:true,jQuery:()=>({each(){}}),navigator:{userAgent:model}};
   if(link.mem)L.Storage={get:(k,def)=>link.mem[k]??(def==='[]'?[]:def==='{}'?{}:def),
     set:(k,v)=>link.mem[k]=structuredClone(v)};
@@ -183,6 +183,16 @@ async function checkStream(entry,origin){
   assert.equal((await web()).queue[6].timeline.time,112);
   assert.deepEqual(link.mem['ln2_pending_'+server],[]);
   console.log('PASS checkpoint before POST, newer queued seek restored after process loss');
+  const episode7='lampa-nas-v2/'+hash+'/6';
+  link.roads={[episode7]:{time:735,duration:1440,percent:51}};
+  await reconnect();
+  assert.equal((await web()).queue[6].timeline.time,735,'silent point lost on cold restart');
+  link.roads[episode7]={time:780,duration:1440,percent:54};
+  await (await xiaomi()).exit(38,7);
+  await reconnect();
+  assert.equal((await web()).queue[6].timeline.time,38,'old local point replaced a later rewind');
+  link.roads={};
+  console.log('PASS Android cold restart, silent local point and simultaneous rewind on another device');
   box=await reconnect();
   link.drop=true;
   await box.exit(73,7);

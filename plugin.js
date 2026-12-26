@@ -11,6 +11,7 @@
     }
     var origin=config ? config.server : page;
     var pendingSlot='ln2_pending_'+origin, deferred=[], sending=false, liveWrites=0;
+    var returnSlot='ln2_return_'+origin;
     var api=origin===page ? '' : origin;
     var preview=!!(config && config.preview);
     var customServer=config && config.torrServerUrl;
@@ -1444,6 +1445,7 @@
     }
     var activePlay=null, webTimelines=null, subscribed=null, applying=0;
     function forgetPlaylist(){
+        if(activePlay && activePlay.resume)saveReturn(null);
         activePlay=null;
         webTimelines=null;
     }
@@ -1460,6 +1462,10 @@
         var receive=activePlay.byHash[String(data.hash)];
         if(receive && (data.received || road.received)){
             receive.ignored=normalized(road.percent,road.time,road.duration);
+            if(activePlay.resume){
+                receive.entry.ignored=receive.ignored;
+                saveReturn(activePlay.resume);
+            }
             return;
         }
         if(receive)receive(road.percent,road.time,road.duration,'timeline');
@@ -1509,6 +1515,43 @@
             var p=normalized(road.percent,road.time,road.duration);
             if(started(p))return p;
         }catch(e){}
+    }
+    // Retain only the mapping needed to recognise a silent Android return.
+    // Never persist the player object, file names, playlist URLs or magnet links.
+    function saveReturn(value){
+        try{L.Storage.set(returnSlot,value,true);}catch(e){}
+    }
+    function rememberAndroid(play){
+        if(!L.Storage || !L.Storage.set || (!window.AndroidJS &&
+            !/android/i.test((window.navigator||{}).userAgent||'')))return;
+        var entries=[];
+        play.order.forEach(function(hash){
+            var receive=play.byHash[hash];
+            if(receive)entries.push(receive.entry);
+        });
+        if(!entries.length)return;
+        play.resume={session:play.id,entries:entries};
+        if(play.proof)play.resume.online=play.proof;
+        saveReturn(play.resume);
+    }
+    function recoverAndroid(){
+        var savedPlay;
+        try{savedPlay=L.Storage.get(returnSlot,'{}');}catch(e){return;}
+        if(!savedPlay || !Array.isArray(savedPlay.entries) || !L.Utils || !L.Utils.hash)return;
+        savedPlay.entries.forEach(function(entry){
+            if(!entry || !entry.point || !/^[a-f0-9]{40}$/.test(entry.hash) ||
+                typeof entry.id!=='number' || typeof entry.rev!=='number')return;
+            if(deferred.some(function(d){return d.hash===entry.hash && d.id===entry.id;}))return;
+            var hash=String(L.Utils.hash('lampa-nas-v2/'+entry.hash+'/'+entry.id));
+            if(hash!==entry.timeline)return;
+            var p=readTimelinePoint(hash,entry.profile);
+            if(!p || samePoint(p,entry.point) || (entry.ignored && samePoint(p,entry.ignored)))return;
+            var report={session:savedPlay.session,source:'view',episode:entry.episode,retry:true};
+            if(savedPlay.online)report.online=savedPlay.online;
+            deferred.push({hash:entry.hash,id:entry.id,rev:entry.rev,action:'save',report:report,
+                time:p.time,duration:p.duration,percent:p.percent});
+        });
+        if(!deferred.length || persistProgress())saveReturn(null);
     }
     function syncTimeline(t,f,restart){
         if(!L.Timeline || !L.Timeline.view || !L.Utils || !L.Utils.hash)return;
@@ -1580,8 +1623,13 @@
             job.pending.rev=rev;
             job.durable=persistProgress();
         }
-        writeProgress(job.task,job.file,'save',job.point,function(){
+        writeProgress(job.task,job.file,'save',job.point,function(result){
             liveWrites--;
+            if(activePlay===play && play.resume && job.entry){
+                job.entry.rev=result.rev;
+                job.entry.point=job.point;
+                saveReturn(play.resume);
+            }
             acknowledge(job.pending);
             play.busy=false;
             if(play.queue.length)flushPlay(play);
@@ -1603,6 +1651,8 @@
         var last=normalized(tl.percent,tl.time,tl.duration);
         var initial=last;
         receive.profile=tl.profile||0;
+        receive.entry={hash:t.hash,id:f.id,rev:saved(t,f).rev,profile:receive.profile,
+            timeline:hash,point:initial,episode:episode};
         function receive(percent,time,duration,source){
             if(activePlay!==play || applying)return;
             var next=normalized(percent,time,duration);
@@ -1620,7 +1670,7 @@
             // A recovered point has no reliable exit time. Require its original revision.
             if(source==='view')report.retry=true;
             if(play.proof)report.online=play.proof;
-            var job={task:t,file:f,point:next,report:report,
+            var job={task:t,file:f,point:next,report:report,entry:receive.entry,
                 retry:function(){if(last===next)last=saved(t,f);}};
             stageProgress(job);
             play.queue.push(job);
@@ -1767,6 +1817,7 @@
         if(item.season!==undefined)launch.season=item.season;
         back(where);
         activePlay=play;
+        rememberAndroid(play);
         trace(play,'launch');
         L.Player.play(launch);
         if(L.Player.playlist)L.Player.playlist(playlist);
@@ -3481,6 +3532,10 @@
             L.Player.listener.follow('start',function(data){
                 idle.playing=true;
                 activeAgain();
+                if(activePlay && activePlay.resume){
+                    activePlay.resume=null;
+                    saveReturn(null);
+                }
                 if(!data || typeof data.url!=='string')return;
                 if(activePlay && activePlay.proof && webTimelines && webTimelines.get(data.timeline)===activePlay){
                     activePlay.internal=true;
@@ -3727,8 +3782,10 @@
             document.addEventListener(event,input,true);
         });
         if(L.Storage && L.Storage.get && L.Storage.set){
-            var stored=L.Storage.get(pendingSlot,'[]');
+            var stored;
+            try{stored=L.Storage.get(pendingSlot,'[]');}catch(e){}
             if(Array.isArray(stored))deferred=stored;
+            recoverAndroid();
             retryProgress();
         }
         refresh(sync,sync);
