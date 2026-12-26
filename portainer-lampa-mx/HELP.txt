@@ -11,7 +11,7 @@ false. Корень порта 9121 возвращает 404. Страницы L
 Стек не запускается
 
 • No such image — импортируйте .tar для архитектуры NAS в тот же Docker.
-  Ожидается alekshas/lampa-nas:2.0.0-beta.20. Re-pull оставьте выключенным.
+  Ожидается alekshas/lampa-nas:2.0.0-beta.21. Re-pull оставьте выключенным.
 • Network not found — проверьте QBT_NETWORK в Connected networks контейнера
   qBittorrent. В этой сети нужно имя или псевдоним qbittorrent и внутренний
   HTTP-порт WebUI 8080. Внешний порт WebUI может быть другим.

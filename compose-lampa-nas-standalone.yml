@@ -52,7 +52,7 @@
 
 services:
   lampa-nas:
-    image: alekshas/lampa-nas:2.0.0-beta.20
+    image: alekshas/lampa-nas:2.0.0-beta.21
     restart: unless-stopped
     user: "1000:1000"
     environment:
