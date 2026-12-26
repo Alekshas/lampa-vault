@@ -38,7 +38,7 @@ def main():
     version=(ROOT/'VERSION').read_text().strip()
     if not re.fullmatch(r'2\.\d+\.\d+-beta\.\d+',version):
         raise SystemExit('Only a 2.x beta tag is allowed')
-    tag='alekshas/lampa-nas:'+version
+    tag='alekshas/lampa-vault:'+version
     with tempfile.TemporaryDirectory() as name:
         folder=Path(name)
         stage(folder)
@@ -52,7 +52,7 @@ def main():
             return
         if any((ROOT/n).read_bytes()!=(folder/n).read_bytes() for n in PUBLIC):
             raise SystemExit('Build inputs changed during tests')
-        local='lampa-nas-v2-test:'+version
+        local='lampa-vault-test:'+version
         print('Локальная сборка и проверка контейнера без доступа к сети',flush=True)
         run('docker','build','--tag',local,str(folder))
         flags=['docker','run','--rm','--network','none','--read-only','--cap-drop=ALL',

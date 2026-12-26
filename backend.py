@@ -13,7 +13,11 @@ BASE = 'http://qbittorrent:8080'
 ROOT = Path('/data/torrents/lampa')
 DB = Path('/state/history-v2.sqlite3')
 CAT = 'lampa'
-TAG = 'lampa-nas-v1'
+TAG = 'lampa-vault-v1'
+# Previously added torrents keep their ownership marker. Never retag existing tasks.
+OWNER_TAGS = {TAG, 'lampa-nas-v1'}
+CLIENT_HEADER = 'X-Lampa-Vault'
+LEGACY_HEADER = 'X-Lampa-NAS'
 PICK = 'lampa-choose'
 KEY = secrets.token_bytes(32)
 LOCK = threading.Lock()
@@ -255,7 +259,7 @@ def flags(row):
 
 def owned(row):
     h = row.get('hash','')
-    return (HASH.fullmatch(h) and row.get('category') == CAT and TAG in flags(row)
+    return (HASH.fullmatch(h) and row.get('category') == CAT and not OWNER_TAGS.isdisjoint(flags(row))
             and Path(row['save_path']) == ROOT / h)
 
 def get(h):
@@ -735,7 +739,7 @@ def preview_read(route,h=None):
     conn=http.client.HTTPConnection(SOURCE,timeout=10)
     try:
         conn.request('POST','/_nas/'+route,json.dumps({'hash':h} if h else {}),
-                     {'Origin':'http://'+SOURCE,'Content-Type':'application/json','X-Lampa-NAS':'1'})
+                     {'Origin':'http://'+SOURCE,'Content-Type':'application/json',LEGACY_HEADER:'1'})
         with conn.getresponse() as r:
             check(r.status==200, 'Каталог 1.5.6 недоступен')
             raw=r.read(12000001)
@@ -1417,7 +1421,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Access-Control-Allow-Origin', self.headers['Origin'])
             self.send_header('Vary', 'Origin')
             self.send_header('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS')
-            self.send_header('Access-Control-Allow-Headers', 'X-Lampa-NAS, Content-Type, Range')
+            self.send_header('Access-Control-Allow-Headers', f'{CLIENT_HEADER}, {LEGACY_HEADER}, Content-Type, Range')
             self.send_header('Access-Control-Max-Age', '300')
         super().end_headers()
 
@@ -1442,7 +1446,7 @@ class Handler(BaseHTTPRequestHandler):
     def serve(self):
         path = urlsplit(self.path).path
         if self.command in ('HEAD','GET'):
-            if path == '/lampa-nas.js':
+            if path in ('/lampa-vault.js', '/lampa-nas.js'):
                 return self.reply(plugin().encode(), mime='application/javascript')
             if path == '/_nas/health':
                 return self.reply(dict(ok=True, version=VERSION, torrserver=TORRSERVER_MODE,
@@ -1461,7 +1465,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', mime)
             self.end_headers()
             return
-        check(self.headers.get('X-Lampa-NAS') == '1' and self.headers.get_content_type() == 'application/json')
+        client = self.headers.get(CLIENT_HEADER, self.headers.get(LEGACY_HEADER))
+        check(client == '1' and self.headers.get_content_type() == 'application/json')
         host = self.headers.get('Host','')
         check(host == WEB_HOST and
               self.headers.get('Origin') in ORIGINS, 'Адрес Lampa не разрешён на сервере 2.0')

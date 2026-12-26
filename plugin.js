@@ -3,8 +3,13 @@
     // The distributed plugin is configured by its server at request time.
     var config=/*NAS_V2_CONFIG*/null;
     var pluginName='Lampa Vault';
+    // Keep saved deep links, row visibility and device timelines across upgrades.
+    var libraryId='lampa_vault', legacyLibraryId='lampa_nas', timelinePrefix='lampa-nas-v2/';
+    function isLibrary(activity){
+        return activity && (activity.component===libraryId || activity.component===legacyLibraryId);
+    }
     var page=location.protocol+'//'+location.host;
-    if(window.__lampaNAS1 || window.__lampaNAS2)return;
+    if(window.__lampaVault || window.__lampaNAS1 || window.__lampaNAS2)return;
     if(config && config.origins.indexOf(page)<0){
         if(window.Lampa && window.Lampa.Noty)window.Lampa.Noty.show(pluginName+' · адрес Lampa не разрешён на сервере');
         return;
@@ -15,7 +20,8 @@
     var api=origin===page ? '' : origin;
     var preview=!!(config && config.preview);
     var customServer=config && config.torrServerUrl;
-    window.__lampaNAS2=true;
+    // A cached copy of the old plugin must also skip initialization.
+    window.__lampaVault=window.__lampaNAS2=true;
     var L, jq, cache = [], pending = false, triesBoot=0;
     var icon = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>';
     var diskIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="13.5" width="19.6" height="6.8" rx="2.3"/><path d="M2.5 15 6 5a2 2 0 0 1 1.9-1.3h8.2A2 2 0 0 1 18 5l3.5 10M6.2 17h.1m3.3 0h.1"/></svg>';
@@ -56,7 +62,7 @@
     function libraryTitle(res){return libraryHeading(res).text;}
     function updateHeading(){
         var active=L.Activity && L.Activity.active && L.Activity.active(), h=lastHeading;
-        if(!h || !active || active.component!=='lampa_nas')return;
+        if(!h || !isLibrary(active))return;
         active.title=h.text;
         var node=document.querySelector && document.querySelector('.head__title');
         if(!node || (node.textContent===h.text && (!h.warning || node.querySelector('.ln-deficit'))))return;
@@ -122,7 +128,7 @@
         x.open('POST', api+'/_nas/'+route, true);
         x.timeout=35000;
         x.setRequestHeader('Content-Type','application/json');
-        x.setRequestHeader('X-Lampa-NAS','1');
+        x.setRequestHeader('X-Lampa-Vault','1');
         function error(msg) { (fail || note)(msg,!x.status || x.status>=500); }
         x.onload=function(){
             var res;
@@ -723,15 +729,15 @@
     function registerHome(){
         if(homeRegistered || !L.ContentRows || !L.ContentRows.add)return;
         homeRegistered=true;
-        L.ContentRows.add({name:'lampa_nas',screen:'main',index:0,title:'Загрузки на NAS',
+        L.ContentRows.add({name:legacyLibraryId,screen:'main',index:0,title:'Загрузки на NAS',
             call:function(){return function(done){homeData(done,false);};}});
-        L.ContentRows.add({name:'lampa_nas_continue',screen:'main',index:0,title:'Продолжить просмотр · NAS',
+        L.ContentRows.add({name:legacyLibraryId+'_continue',screen:'main',index:0,title:'Продолжить просмотр · NAS',
             call:function(){return function(done){homeData(done,true);};}});
     }
     function invalidate(skip){
         if(!L.Activity.all)return;
         L.Activity.all().forEach(function(o){
-            if(o!==skip && (o.component==='main' || o.component==='lampa_nas') && o.activity){
+            if(o!==skip && (o.component==='main' || isLibrary(o)) && o.activity){
                 if(typeof o.activity.refresh==='function')o.activity.refresh();
                 else if(o.activity.needRefresh)o.activity.needRefresh();
             }
@@ -860,7 +866,7 @@
         }
         function holdCard(e){
             var node=e.target, card=node.lnCardHold;
-            if(!card || removal.dead || (L.Activity.active()||{}).component!=='lampa_nas')return;
+            if(!card || removal.dead || !isLibrary(L.Activity.active()))return;
             e.stopImmediatePropagation();
             if(!removal.reviewing && L.Controller.enabled().name==='content')removeCard(node,card,removal);
         }
@@ -921,7 +927,7 @@
         var where=L.Controller.enabled().name;
         refresh(function(res){
             if(!downloads().length || !L.Component || (!L.Maker && !L.InteractionCategory))return library(where);
-            L.Activity.push({url:'',component:'lampa_nas',page:1,title:libraryTitle(res),source:source()});
+            L.Activity.push({url:'',component:libraryId,page:1,title:libraryTitle(res),source:source()});
         },function(msg){back(where);note(msg);});
     }
     function torrentLabel(t){
@@ -1542,7 +1548,7 @@
             if(!entry || !entry.point || !/^[a-f0-9]{40}$/.test(entry.hash) ||
                 typeof entry.id!=='number' || typeof entry.rev!=='number')return;
             if(deferred.some(function(d){return d.hash===entry.hash && d.id===entry.id;}))return;
-            var hash=String(L.Utils.hash('lampa-nas-v2/'+entry.hash+'/'+entry.id));
+            var hash=String(L.Utils.hash(timelinePrefix+entry.hash+'/'+entry.id));
             if(hash!==entry.timeline)return;
             var p=readTimelinePoint(hash,entry.profile);
             if(!p || samePoint(p,entry.point) || (entry.ignored && samePoint(p,entry.ignored)))return;
@@ -1555,7 +1561,7 @@
     }
     function syncTimeline(t,f,restart){
         if(!L.Timeline || !L.Timeline.view || !L.Utils || !L.Utils.hash)return;
-        var hash=L.Utils.hash('lampa-nas-v2/'+t.hash+'/'+f.id), tl=L.Timeline.view(hash), p=saved(t,f);
+        var hash=L.Utils.hash(timelinePrefix+t.hash+'/'+f.id), tl=L.Timeline.view(hash), p=saved(t,f);
         var time=finished(p)?0:p.time, percent=finished(p)?100:p.percent;
         if(restart)time=percent=0;
         // The Android bridge re-reads Timeline.view(hash) immediately before opening ViMu.
@@ -3306,7 +3312,7 @@
         if(!config || !L.Plugins || !L.Plugins.get || !L.Plugins.save)return;
         try{
             var matches=L.Plugins.get().filter(function(row){
-                return row && row.url===origin+'/lampa-nas.js';
+                return row && (row.url===origin+'/lampa-vault.js' || row.url===origin+'/lampa-nas.js');
             });
             if(matches.length!==1 || !matches[0].status)return;
             if(matches[0].name && matches[0].name!=='Lampa NAS 2.0')return;
@@ -3385,7 +3391,7 @@
             // The download player has a separate, authoritative history in progress.
             if(L.Utils && L.Utils.hash)cache.forEach(function(t){
                 (t.tracks||[]).forEach(function(f){
-                    reserved[L.Utils.hash('lampa-nas-v2/'+t.hash+'/'+f.id)]=true;
+                    reserved[L.Utils.hash(timelinePrefix+t.hash+'/'+f.id)]=true;
                 });
             });
             var viewed=L.Storage.get('file_view','{}')||{};
@@ -3556,7 +3562,10 @@
         }
         try{resumeAccent(Number(L.Storage.get('ln2_palette','0')));}catch(e){resumeAccent(0);}
         registerHome();
-        if(L.Component)L.Component.add('lampa_nas',catalog);
+        if(L.Component){
+            L.Component.add(legacyLibraryId,catalog);
+            L.Component.add(libraryId,catalog);
+        }
         var menu=openGrid;
         if(L.Component)jq('<style>'+
             '.card .ln-disk{display:inline-flex;align-items:center;vertical-align:middle;white-space:nowrap;line-height:1;pointer-events:none;color:#d0e7dc}'+
@@ -3716,7 +3725,7 @@
             '@media(max-height:440px){.ln-episodes{padding:1.6vh 3vw}.ln-episodes .ln-tabs{margin-top:.1em;margin-bottom:.1em}.ln-episodes .ln-foot{padding-top:.4em;margin-top:.3em;font-size:13px}}'+
             '</style>').appendTo('head');
         if(!preview)document.addEventListener('paste',function(e){
-            var grid=(L.Activity.active()||{}).component==='lampa_nas';
+            var grid=isLibrary(L.Activity.active());
             if(!e.clipboardData || (!grid && jq('body').text().indexOf('Скачанные · свободно')<0))return;
             var url=e.clipboardData.getData('text/plain').trim();
             if(!/^magnet:\?xt=urn:btih:/i.test(url) && !/^https?:\/\/[^\s]+\.torrent(?:[?#].*)?(?![\s\S])/i.test(url)) return;

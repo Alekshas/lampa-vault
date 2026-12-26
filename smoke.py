@@ -10,7 +10,7 @@ def request(path,method='GET',origin='http://127.0.0.1:9118'):
     conn=http.client.HTTPConnection('127.0.0.1',9121,timeout=3)
     try:
         conn.request(method,path,'{}' if method=='POST' else None,
-                     {'Origin':origin,'X-Lampa-NAS':'1','Content-Type':'application/json'})
+                     {'Origin':origin,'X-Lampa-Vault':'1','Content-Type':'application/json'})
         with conn.getresponse() as r:
             if r.status in (200,204):
                 assert r.getheader('Access-Control-Allow-Origin')==origin
@@ -34,8 +34,9 @@ try:
         raise RuntimeError('No health response within 10 seconds')
     assert json.loads(body)['version']==Path('VERSION').read_text().strip()
     assert Path('/state/history-v2.sqlite3').is_file()
-    code,js=request('/lampa-nas.js')
-    assert code==200 and b'__lampaNAS2' in js and b'NAS_V2_CONFIG' not in js
+    code,js=request('/lampa-vault.js')
+    assert code==200 and b'__lampaVault' in js and b'NAS_V2_CONFIG' not in js
+    assert request('/lampa-nas.js')==(200,js)
     assert b'"server":"http://127.0.0.1:9121"' in js and b'http://127.0.0.1:9118' in js
     assert request('/')[0]==404
     assert request('/_nas/status','OPTIONS')[0]==204

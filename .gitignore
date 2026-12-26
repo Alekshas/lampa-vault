@@ -21,13 +21,13 @@
 !/test_split.py
 !/test_sync.js
 !/test_sync.py
-!/compose-lampa-nas-standalone.yml
+!/compose-lampa-vault-standalone.yml
 
 !/portainer-lampa-mx/
 /portainer-lampa-mx/*
 !/portainer-lampa-mx/START.txt
 !/portainer-lampa-mx/HELP.txt
-!/portainer-lampa-mx/lampa-nas.yml
+!/portainer-lampa-mx/lampa-vault.yml
 !/portainer-lampa-mx/portainer.env.example
 
 !/fixtures/

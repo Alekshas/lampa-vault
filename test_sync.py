@@ -23,7 +23,7 @@ def main():
 
         def sync(data, origin=client, expected=200):
             req = Request(url + '/_nas/sync', data=json.dumps(data).encode(), headers={
-                'Origin': origin, 'X-Lampa-NAS': '1', 'Content-Type': 'application/json'})
+                'Origin': origin, 'X-Lampa-Vault': '1', 'Content-Type': 'application/json'})
             try:
                 with urlopen(req, timeout=5) as res:
                     assert res.status == expected

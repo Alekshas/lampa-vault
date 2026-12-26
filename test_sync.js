@@ -101,7 +101,7 @@ function feed(d){
 }
 
 async function main(){
-    const source=await (await fetch(server+'/lampa-nas.js')).text();
+    const source=await (await fetch(server+'/lampa-vault.js')).text();
     const cloud=device(source,empty(),{cloud:true});
     cloud.watch(7,15);await cloud.poll();
     assert.equal(cloud.calls,0);

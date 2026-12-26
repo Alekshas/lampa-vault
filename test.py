@@ -9,7 +9,7 @@ from base64 import b64encode
 h = 'ab'*20
 uri = 'magnet:?xt=urn:btih:'+h+'&dn=Movie&tr=udp://tracker.test:123&ws=http://ignore.test'
 def launch():
-    args = ['docker','compose','-f','compose-lampa-nas-standalone.yml','config','--format','json']
+    args = ['docker','compose','-f','compose-lampa-vault-standalone.yml','config','--format','json']
     env = dict(os.environ,NAS_IP='192.168.10.20',NAS_SUBNET='192.168.10.0/24',MEDIA_DIR='/media/lampa',
                LAMPA_ORIGIN='http://client.test',QBT_PASSWORD='test-only: #123!',QBT_USER='')
     for key in ('NAS_PORT','QBT_NETWORK','NAS_PREVIEW','TORRSERVER_URL'):
@@ -17,8 +17,8 @@ def launch():
     def config():
         return json.loads(subprocess.check_output(args,env=env))
     cfg=config()
-    assert set(cfg['services'])=={'lampa-nas'}
-    item=cfg['services']['lampa-nas']
+    assert set(cfg['services'])=={'lampa-vault'}
+    item=cfg['services']['lampa-vault']
     auth=item['environment']
     assert auth['QBT_USER']=='admin' and b.web_password(auth['QBT_PASSWORD'])==env['QBT_PASSWORD']
     assert auth['NAS_HOST']=='192.168.10.20:9121'
@@ -27,7 +27,7 @@ def launch():
     assert auth['PREVIEW']=='1' and 'PREVIEW_SOURCE' not in auth
     assert 'ZIDOO_HOST' not in auth and 'REQUIRE_HISTORY' not in auth
     assert cfg['networks']['downloads']['name']=='proxy'
-    assert item['image']=='alekshas/lampa-nas:'+b.VERSION
+    assert item['image']=='alekshas/lampa-vault:'+b.VERSION
     assert item['read_only'] and item['user']=='1000:1000'
     port,=item['ports']
     assert port['published']=='9121' and port['target']==9121
@@ -37,13 +37,13 @@ def launch():
                TORRSERVER_URL='http://media.test:8090')
     alt=config()
     assert alt['networks']['downloads']['name']=='arrstack'
-    full=alt['services']['lampa-nas']['environment']
+    full=alt['services']['lampa-vault']['environment']
     assert full['NAS_HOST']=='192.168.10.20:10009' and full['PREVIEW']=='0'
     assert full['QBT_USER']=='another-user'
     assert full['TORRSERVER_URL']==env['TORRSERVER_URL']
-    portable=subprocess.check_output(['docker','compose','-f','portainer-lampa-mx/lampa-nas.yml',
+    portable=subprocess.check_output(['docker','compose','-f','portainer-lampa-mx/lampa-vault.yml',
                                       'config','--format','json'],env=env)
-    service=json.loads(portable)['services']['lampa-nas']
+    service=json.loads(portable)['services']['lampa-vault']
     assert service['image']==item['image'] and service['pull_policy']=='never'
     assert service['environment']['TORRSERVER_URL']==env['TORRSERVER_URL']
     for key in ('NAS_IP','NAS_SUBNET','MEDIA_DIR','LAMPA_ORIGIN','QBT_PASSWORD'):
@@ -412,7 +412,7 @@ class Test(unittest.TestCase):
             raw=json.dumps(body).encode()
             headers=BytesParser().parsebytes((
                 f'Origin: {origin}\r\nHost: {b.WEB_HOST}\r\nContent-Length: {len(raw)}\r\n'
-                f'X-Real-IP: {ip}\r\nX-Lampa-NAS: 1\r\nContent-Type: application/json\r\n\r\n').encode())
+                f'X-Real-IP: {ip}\r\nX-Lampa-Vault: 1\r\nContent-Type: application/json\r\n\r\n').encode())
             return b.Handler.serve(SimpleNamespace(path='/_nas/'+route,command='POST',headers=headers,
                                    rfile=io.BytesIO(raw),reply=lambda d:d))
         self.assertTrue(post('files',dict(hash=h),b.ZIDOO_HOST)['zidoo'])
@@ -900,7 +900,7 @@ class Test(unittest.TestCase):
                     self.assertTrue(out.returncode and b'unterminated quoted value' in out.stderr)
                     continue
                 self.assertEqual(out.returncode,0)
-                srv=json.loads(out.stdout)['services']['lampa-nas']
+                srv=json.loads(out.stdout)['services']['lampa-vault']
                 import runpy
                 with patch.dict(os.environ,srv['environment']):
                     scope=runpy.run_path('backend.py')
@@ -928,7 +928,7 @@ class Test(unittest.TestCase):
         conn.return_value.getresponse.return_value=r
         data=json.dumps(dict(topic=topic,pick=pick,key='ln-tv-123',uri='wrong',blob='wrong')).encode()
         hdr={"Origin":b.LAMPA_ORIGIN,"Host":b.WEB_HOST,"Content-Length":str(len(data)),
-             "X-Lampa-NAS":"1","Content-Type":"application/json"}
+             "X-Lampa-Vault":"1","Content-Type":"application/json"}
         headers=BytesParser().parsebytes(('\r\n'.join(k+': '+v for k,v in hdr.items())+'\r\n\r\n').encode())
         return b.Handler.serve(SimpleNamespace(path='/_nas/nnm-check' if probe else '/_nas/add',
             command='POST',headers=headers,rfile=io.BytesIO(data),reply=lambda d: d))
@@ -1054,6 +1054,17 @@ class Test(unittest.TestCase):
         self.assertFalse(b.dispatch('files',dict(hash=h))['pick'])
         b.dispatch('choose',dict(hash=h,ids=[0]))
         self.assertEqual([x['priority'] for x in self.fs],[1,1,1])
+    def test_vault_accepts_existing_downloads_without_retagging(self):
+        b.add(dict(uri=uri,key='ln-tv-123'))
+        self.assertIn('lampa-vault-v1',b.flags(self.t))
+        self.t['tags']='lampa-nas-v1,ln-tv-123'
+        self.calls.clear()
+        self.assertEqual(b.dispatch('list',{})['items'][0]['key'],'ln-tv-123')
+        self.assertTrue(b.add(dict(uri=uri,key='ln-tv-123'))['existing'])
+        self.assertFalse(any(m in ('add','addTags','removeTags') for m,_ in self.calls))
+        for change in (dict(category='radarr'),dict(save_path='/data/other'),dict(tags='not-lampa-vault-v1')):
+            self.assertFalse(b.owned(dict(self.t,**change)))
+
     def test_dup(self):
         b.add(dict(uri=uri))
         self.assertTrue(b.add(dict(uri=uri,pick=True))['existing'])
@@ -1119,7 +1130,7 @@ class Test(unittest.TestCase):
     def test_destination_for_resume_and_files(self):
         for client,expected in [('192.168.10.30',True),('192.168.10.31',False)]:
             for path in ('/_nas/list','/_nas/files'):
-                hdr={'Origin':b.LAMPA_ORIGIN,'Host':b.WEB_HOST,'Content-Length':'2','X-Lampa-NAS':'1',
+                hdr={'Origin':b.LAMPA_ORIGIN,'Host':b.WEB_HOST,'Content-Length':'2','X-Lampa-Vault':'1',
                      'Content-Type':'application/json','X-Real-IP':client}
                 headers=BytesParser().parsebytes(('\r\n'.join(k+': '+v for k,v in hdr.items())+'\r\n\r\n').encode())
                 def serve():
@@ -1132,10 +1143,14 @@ class Test(unittest.TestCase):
 
     def test_origin(self):
         body=b'{}'
-        hdr={"Origin":b.LAMPA_ORIGIN,"Host":b.WEB_HOST,"Content-Length":"2","X-Lampa-NAS":"1","Content-Type":"application/json"}
+        hdr={"Origin":b.LAMPA_ORIGIN,"Host":b.WEB_HOST,"Content-Length":"2","X-Lampa-Vault":"1","Content-Type":"application/json"}
         def go():
             headers=BytesParser().parsebytes(('\r\n'.join(k+': '+v for k,v in hdr.items())+'\r\n\r\n').encode())
             return b.Handler.serve(SimpleNamespace(path='/_nas/list',command='POST',headers=headers,rfile=io.BytesIO(body),reply=lambda d: d))
+        self.assertEqual(go()['items'],[])
+        hdr.pop('X-Lampa-Vault')
+        self.assertRaises(b.Issue,go)
+        hdr['X-Lampa-NAS']='1'
         self.assertEqual(go()['items'],[])
         hdr['Origin']='http://other'
         self.assertRaises(b.Issue,go)
@@ -1167,7 +1182,7 @@ class Test(unittest.TestCase):
         def request(path,payload=None,origin=b.LAMPA_ORIGIN,method=None):
             conn=b.http.client.HTTPConnection(target,timeout=3)
             try:
-                headers={'Host':b.WEB_HOST,'Origin':origin,'X-Lampa-NAS':'1','Content-Type':'application/json'}
+                headers={'Host':b.WEB_HOST,'Origin':origin,'X-Lampa-Vault':'1','Content-Type':'application/json'}
                 conn.request(method or ('GET' if payload is None else 'POST'),path,
                              None if payload is None else json.dumps(payload),headers)
                 with conn.getresponse() as r:
@@ -1181,7 +1196,7 @@ class Test(unittest.TestCase):
         b.preview_cache.clear()
         with patch.multiple(b,PREVIEW=True,SOURCE=source,DB=b.ROOT/'v2.sqlite3',ORIGINS={b.LAMPA_ORIGIN,'http://client.test'}),patch.object(b,'q',side_effect=AssertionError):
             b.init_history()
-            status,js,headers=request('/lampa-nas.js')
+            status,js,headers=request('/lampa-vault.js')
             self.assertEqual(status,200)
             self.assertIn(b'"preview":true',js)
             self.assertNotIn(b'NAS_V2_CONFIG',js)

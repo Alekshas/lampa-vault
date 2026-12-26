@@ -1,5 +1,5 @@
 # Lampa Vault 2.0.0-beta.21 для lampa.mx · Portainer / Docker Standalone
-# В отдельном стеке lampa-nas запускается один контейнер. Lampac не нужен.
+# В отдельном стеке lampa-vault запускается один контейнер. Lampac не нужен.
 # До Deploy импортируйте .tar из комплекта в Images → Import на этом NAS.
 #
 # В Stacks → Add stack → Environment variables задайте четыре значения.
@@ -19,11 +19,11 @@
 # Сначала доступен просмотр. Чтобы скачивать и удалять через Lampa,
 # явно задайте NAS_PREVIEW=0 только при доверии к странице и её скриптам.
 # В API нет личного пароля. Оставьте порт доступным только в домашней сети.
-# Ссылка в «Расширениях» Lampa — http://<NAS_IP>:9121/lampa-nas.js
+# Ссылка в «Расширениях» Lampa — http://<NAS_IP>:9121/lampa-vault.js
 
 services:
-  lampa-nas:
-    image: alekshas/lampa-nas:2.0.0-beta.21
+  lampa-vault:
+    image: alekshas/lampa-vault:2.0.0-beta.21
     pull_policy: never
     restart: unless-stopped
     user: "1000:1000"

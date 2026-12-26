@@ -36,7 +36,8 @@ console.log('Lampa mock OK');
 // Exercise the native catalogue path and full-card navigation.
 let grid, activity, component, emitter, built, nativeItem, listeners, storage={};
 L.Storage={field:k=>k==='source'?'cub':'ru',get:k=>storage[k],set:(k,v)=>storage[k]=v};
-L.Component={add:(k,v)=>component=v};
+const registeredComponents={};
+L.Component={add:(k,v)=>{registeredComponents[k]=v;component=v}};
 let spoilerPreference;
 L.SettingsApi={addParam:setting=>{if(setting.param.name==='ln2_hide_spoilers')spoilerPreference=setting;}};
 L.Activity.push=d=>activity=d;
@@ -49,7 +50,9 @@ sidebar();
 assert.equal(spoilerPreference.component,'interface');
 assert.equal(spoilerPreference.param.type,'trigger');
 assert.equal(spoilerPreference.param.default,true);
-assert.equal(activity.component,'lampa_nas');
+assert.equal(activity.component,'lampa_vault');
+assert.equal(registeredComponents.lampa_vault,component);
+assert.equal(registeredComponents.lampa_nas,component);
 grid=new component(activity);
 emitter.onCreate.call(grid);
 assert.equal(built.results[0].poster_path,'/poster.jpg');
@@ -81,7 +84,7 @@ function mockElements(created){
     const js=fs.readFileSync('plugin.js','utf8'), gb=1024**3, key='ln-tv-123';
     const rows=[6,6,0].map((n,i)=>({hash:String(i+1).repeat(40),key,name:'<Test '+i+'>',pick:false,
         state:i?'stoppedDL':'downloading',left:n*gb,size:n*gb,progress:0}));
-    let active={component:'lampa_nas'}, api, handler, stopped=0, events=[], delayed, postpone=false, wrong=false;
+    let active={component:'lampa_vault'}, api, handler, stopped=0, events=[], delayed, postpone=false, wrong=false;
     let box, focus, name='content', replaced=0, refreshes=0;
     const El=mockElements((el,html)=>{if(html.includes('ln-veil'))box=el;});
     const controls={content:{},menu:{}};
@@ -138,7 +141,7 @@ function mockElements(created){
         if(handler)handler({target,stopImmediatePropagation(){captured=true;stopped++}});
         if(!captured)nativeMenus++;
     };
-    hold();assert.equal(nativeMenus,1);assert.equal(events.length,0);active.component='lampa_nas';
+    hold();assert.equal(nativeMenus,1);assert.equal(events.length,0);active.component='lampa_vault';
     hold({});assert.equal(nativeMenus,2);assert.equal(stopped,0);
     hold();hold();assert.equal(events.length,1);assert.equal(stopped,2);
     assert.equal(nativeMenus,2);
@@ -1408,6 +1411,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
             document:{addEventListener(){}},location:{protocol:'http:',host},XMLHttpRequest:Remote,setInterval(){},expose(v){api=v}});
     }
     boot({...w,__lampaNAS1:true},'client.test');
+    boot({...w,__lampaNAS2:true},'client.test');
     boot({...w},'legacy.test:9118');
     assert.equal(wire.length,0);
     boot(w,'client.test');
@@ -1422,16 +1426,18 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     assert.deepEqual(Object.keys(menus),['Скачанные']);
     assert.equal(prefs.ln2_device_zidoo_smb,undefined);
     assert.equal(prefs.ln_device_zidoo_smb,'1');
-    const url=origin+'/lampa-nas.js';
-    const entry={url,status:1}, foreign={url:other+'/lampa-nas.js',status:1};
-    let saves=0;
+    const url=origin+'/lampa-vault.js', oldUrl=origin+'/lampa-nas.js';
+    const entry={url,status:1}, foreign={url:other+'/lampa-vault.js',status:1};
+    const legacy={url:oldUrl,status:1,name:'Lampa NAS 2.0'}, saves=[];
     function install(entries){
-        const Plugins={get:()=>entries.slice(),save(row){saves++;assert.equal(row,entry)}};
-        boot({...w,__lampaNAS2:false,Lampa:{...w.Lampa,Plugins}},'client.test');
+        const Plugins={get:()=>entries.slice(),save(row){saves.push(row)}};
+        boot({...w,__lampaVault:false,__lampaNAS2:false,Lampa:{...w.Lampa,Plugins}},'client.test');
     }
     install([foreign,entry]);
     assert.deepEqual(entry,{url,name:'Lampa Vault',status:1});
-    assert.deepEqual(foreign,{url:other+'/lampa-nas.js',status:1});
+    assert.deepEqual(foreign,{url:other+'/lampa-vault.js',status:1});
+    install([legacy]);
+    assert.deepEqual(legacy,{url:oldUrl,name:'Lampa Vault',status:1});
     entry.name='Мой NAS';
     install([entry]);
     assert.equal(entry.name,'Мой NAS');
@@ -1439,7 +1445,8 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     install([disabled]);
     install([foreign]);
     install([{url,status:1},{url,status:1}]);
+    install([{url,status:1},{url:oldUrl,status:1}]);
     assert.deepEqual(disabled,{url,status:0});
-    assert.equal(saves,1);
+    assert.deepEqual(saves,[entry,legacy]);
     console.log('V2 separate extension, allowlist, preview, settings, Xiaomi/Zidoo routes OK');
 }

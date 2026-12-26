@@ -89,7 +89,7 @@ import http.client,json,os,time
 origin=os.environ['EXTRA_ORIGINS']
 def request(path,method='GET',body=None,**extra):
     c=http.client.HTTPConnection('127.0.0.1',9121,timeout=4)
-    headers={'Host':os.environ['NAS_HOST'],'Origin':origin,'X-Lampa-NAS':'1','Content-Type':'application/json'}
+    headers={'Host':os.environ['NAS_HOST'],'Origin':origin,'X-Lampa-Vault':'1','Content-Type':'application/json'}
     headers.update(extra)
     c.request(method,path,json.dumps(body) if body is not None else None,headers)
     with c.getresponse() as r:
@@ -105,7 +105,7 @@ for _ in range(60):
 assert request('/')[0]==404
 assert request('/_nas/list','OPTIONS')[0]==204
 assert request('/_nas/list','OPTIONS',Origin='http://untrusted.test')[0]==403
-status,js,_=request('/lampa-nas.js')
+status,js,_=request('/lampa-vault.js')
 assert status==200 and origin.encode() in js and os.environ['NAS_HOST'].encode() in js
 assert json.loads(request('/_nas/health')[1])['home_sync']
 body=dict(since=0,changes=[dict(key='book:33',at=5,value=dict(title='Demo',source='tmdb'))])
@@ -154,15 +154,15 @@ assert request('/_nas_file/'+task['hash']+'/demo.mp4')[0]==404
 
 def main():
     stack=Path('fixtures/lampac.yml').read_text()
-    image='lampa-nas-v2-test:'+Path('VERSION').read_text().strip()
+    image='lampa-vault-test:'+Path('VERSION').read_text().strip()
     # Keep the Compose escaping and nginx entrypoint, omit host bindings.
-    proxy=stack[stack.index('  lampa-web:'):stack.index('  lampa-nas:')]
+    proxy=stack[stack.index('  lampa-web:'):stack.index('  lampa-vault:')]
     proxy=proxy[:proxy.index('    ports:')]+proxy[proxy.index('    read_only:'):]
     proxy=proxy.replace('restart: unless-stopped','restart: "no"')
     cmd=['docker','compose','-p','lncheck'+uuid.uuid4().hex[:12]]
     cfg=subprocess.check_output(cmd+['-f','fixtures/lampac.yml','config','--format','json'],
                                 env=dict(os.environ,QBT_USER='fixture',QBT_PASSWORD='fixture',LAMPA_ZIDOO_HOST=''))
-    env=json.loads(cfg)['services']['lampa-nas']['environment']
+    env=json.loads(cfg)['services']['lampa-vault']['environment']
     env.pop('NAS_CARDS')
     nas=dict(image=image,read_only=True,cap_drop=['ALL'],environment=env,
              tmpfs=[p+':uid=1000,gid=1000,mode=0700' for p in ('/state','/tmp','/data/torrents/lampa')],
@@ -171,7 +171,7 @@ def main():
                 networks=dict(default=dict(aliases=['qbittorrent'])))
     with tempfile.TemporaryDirectory() as folder:
         path=Path(folder)/'split.yml'
-        path.write_text('services:\n'+proxy+'  lampac: '+json.dumps(lampac)+'\n  lampa-nas: '+json.dumps(nas)+
+        path.write_text('services:\n'+proxy+'  lampac: '+json.dumps(lampac)+'\n  lampa-vault: '+json.dumps(nas)+
                         '\nnetworks:\n  default:\n    internal: true\n')
         cmd+=['-f',str(path)]
         def run(*args,check=True):
@@ -184,7 +184,7 @@ def main():
                        'http://127.0.0.1:9118'+path).stdout
         try:
             run('up','--pull','missing','-d')
-            run('exec','-T','lampa-nas','python','-B','-c',PROBE)
+            run('exec','-T','lampa-vault','python','-B','-c',PROBE)
             assert page()=='<html><body>Lampa</body></html>'
             setting='s.account_use = s.account_sync = false'
             init=page('/lampainit.js')
@@ -193,7 +193,7 @@ def main():
                 app=page(path)
                 assert app.endswith('/* script */') and app.count(setting)==1
             assert page('/other.js')=='/* script */'
-            run('stop','-t','2','lampa-nas')
+            run('stop','-t','2','lampa-vault')
             assert page()=='<html><body>Lampa</body></html>'
             print('PASS isolated Docker 9118 + 9121, mock qBittorrent selection 6-8, cross-origin API, online history, SQLite, HTTP 206, Lampa stays up without NAS')
         except Exception:

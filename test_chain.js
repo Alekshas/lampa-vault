@@ -86,7 +86,7 @@ async function checkStream(entry,origin){
   assert.equal(res.headers.get('x-accel-redirect'),'/_nas_file/'+hash+'/'+name);
 }
 (async()=>{
-  const js=await (await fetch(server+'/lampa-nas.js')).text();
+  const js=await (await fetch(server+'/lampa-vault.js')).text();
   const xiaomi=()=>session(js,'Android Xiaomi Mi Box');
   const web=(origin=server)=>session(js,'Mozilla/5.0 (Macintosh)',origin);
   await (await xiaomi()).exit(301);
@@ -96,11 +96,12 @@ async function checkStream(entry,origin){
   // An installed extension runs under the Lampa page's origin, not the NAS origin.
   const preflight=await fetch(server+'/_nas/files',{method:'OPTIONS',headers:{
     Origin:client,'Access-Control-Request-Method':'POST',
-    'Access-Control-Request-Headers':'content-type,x-lampa-nas'
+    'Access-Control-Request-Headers':'content-type,x-lampa-vault'
   }});
   assert.equal(preflight.status,204);
   assert.equal(preflight.headers.get('access-control-allow-origin'),client);
   assert.match(preflight.headers.get('access-control-allow-methods'),/\bPOST\b/);
+  assert.match(preflight.headers.get('access-control-allow-headers'),/\bx-lampa-vault\b/i);
   assert.match(preflight.headers.get('access-control-allow-headers'),/\bx-lampa-nas\b/i);
   const browser=await web(client);
   assert.equal(browser.resume,301);

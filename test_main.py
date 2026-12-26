@@ -25,7 +25,7 @@ def check_stack():
     old=config('fixtures/lampac-beta2.yml')
     current=config('fixtures/lampac.yml')
     services=current['services']
-    assert set(services)=={'lampac','lampa-web','lampa-nas','lampa-qbt'}
+    assert set(services)=={'lampac','lampa-web','lampa-vault','lampa-qbt'}
     for service in services.values():
         assert service['labels']['com.centurylinklabs.watchtower.enable']=='false'
     previous=old['services']['lampa-web']
@@ -43,10 +43,11 @@ def check_stack():
     assert all(p['host_ip']==previous['ports'][0]['host_ip'] for p in web['ports'])
     conf=web['entrypoint'][-1]
     assert 'lampac:9118' in conf and 'proxy_set_header Upgrade' in conf
-    assert 'sub_filter' not in conf and 'location = /lampa-nas.js { return 404; }' in conf
+    assert 'sub_filter' not in conf and 'location = /lampa-vault.js { return 404; }' in conf
+    assert 'location = /lampa-nas.js { return 404; }' in conf
     assert 'location ^~ /_nas/ { return 404; }' in conf
-    nas=services['lampa-nas']
-    assert nas['image']=='alekshas/lampa-nas:'+b.VERSION
+    nas=services['lampa-vault']
+    assert nas['image']=='alekshas/lampa-vault:'+b.VERSION
     assert nas['networks'].keys()=={'default','qbt'}
     for component in (nas,web):
         assert component['read_only'] and component['user']=='1000:1000'
@@ -55,12 +56,12 @@ def check_stack():
     env=nas['environment']
     assert env['NAS_HOST']==port['host_ip']+':9121'
     assert env['EXTRA_ORIGINS']=='http://'+previous['environment']['NAS_HOST']
-    assert config('fixtures/lampac.yml',TORRSERVER_URL='http://media.test:8090')['services']['lampa-nas']['environment']['TORRSERVER_URL']=='http://media.test:8090'
+    assert config('fixtures/lampac.yml',TORRSERVER_URL='http://media.test:8090')['services']['lampa-vault']['environment']['TORRSERVER_URL']=='http://media.test:8090'
     assert env['REQUIRE_HISTORY']=='1' and env['PREVIEW']=='0'
     for k,v in previous['environment'].items():
         if k!='NAS_HOST':
             assert env[k]==v,k
-    assert config('fixtures/lampac.yml',LAMPA_ZIDOO_HOST='')['services']['lampa-nas']['environment']['ZIDOO_HOST']==''
+    assert config('fixtures/lampac.yml',LAMPA_ZIDOO_HOST='')['services']['lampa-vault']['environment']['ZIDOO_HOST']==''
     volumes={v['target']:v for v in nas['volumes']}
     assert set(volumes)=={'/data/torrents/lampa','/state'}
     for v in previous['volumes']:

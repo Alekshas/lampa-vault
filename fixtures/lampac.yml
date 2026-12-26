@@ -92,6 +92,7 @@ services:
             allow 127.0.0.1;
             deny all;
             client_max_body_size 12m;
+            location = /lampa-vault.js { return 404; }
             location = /lampa-nas.js { return 404; }
             location ^~ /_nas/ { return 404; }
             location ^~ /_nas_file/ { return 404; }
@@ -149,8 +150,8 @@ services:
         NGINX
         exec nginx -e stderr -c /tmp/lampa.conf -g 'daemon off;'
 
-  lampa-nas:
-    image: alekshas/lampa-nas:2.0.0-beta.21
+  lampa-vault:
+    image: alekshas/lampa-vault:2.0.0-beta.21
     labels:
       com.centurylinklabs.watchtower.enable: "false"
     restart: unless-stopped
