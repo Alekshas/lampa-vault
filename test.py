@@ -71,7 +71,7 @@ class ReleaseTest(unittest.TestCase):
             inspect.return_value.returncode=0
             with self.assertRaisesRegex(SystemExit,'Refusing to overwrite'):
                 build.publish(Path('.'),b.VERSION,'test')
-            run.assert_called_once_with('git','rev-parse','HEAD')
+            run.assert_called_once_with('git','-C','release-source','rev-parse','HEAD')
 
 class Test(unittest.TestCase):
     def setUp(self):

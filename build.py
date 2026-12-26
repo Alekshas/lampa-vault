@@ -13,9 +13,9 @@ PUBLIC=('Dockerfile','.dockerignore','VERSION','backend.py','plugin.js','nginx.c
 PLATFORMS=('linux/amd64','linux/arm64')
 IMAGE='ghcr.io/alekshas/lampa-vault'
 
-def stage(folder):
+def stage(folder, source=ROOT):
     for name in PUBLIC:
-        src=ROOT/name
+        src=source/name
         if not src.is_file() or src.is_symlink():
             raise SystemExit('Invalid build input: '+name)
         data=src.read_bytes()
@@ -30,16 +30,16 @@ def run(*cmd):
         sys.exit(result.returncode)
     return result.stdout
 
-def check_tag(version, tag):
+def check_tag(version, tag, source=ROOT):
     if tag != 'v'+version:
         raise SystemExit('Git tag must match v'+version)
     entry=f'## [{version}](https://github.com/Alekshas/lampa-vault/tree/{tag})'
-    if not any(line.startswith(entry) for line in (ROOT/'CHANGELOG.md').read_text().splitlines()):
+    if not any(line.startswith(entry) for line in (source/'CHANGELOG.md').read_text().splitlines()):
         raise SystemExit('Missing changelog entry for '+tag)
 
 def publish(folder, version, builder):
     tag=IMAGE+':'+version
-    revision=run('git','rev-parse','HEAD').strip()
+    revision=run('git','-C','release-source','rev-parse','HEAD').strip()
     existing=subprocess.run(['docker','buildx','imagetools','inspect',tag],capture_output=True)
     if existing.returncode==0:
         raise SystemExit('Refusing to overwrite '+tag)
@@ -67,19 +67,23 @@ def main():
     parser.add_argument('--builder')
     parser.add_argument('--tag')
     args=parser.parse_args()
-    version=(ROOT/'VERSION').read_text().strip()
+    # A manual retry uses the current workflow but only the tested tag's files.
+    event,ref=os.getenv('GITHUB_EVENT_NAME'),os.getenv('GITHUB_REF')
+    if args.push and not (args.tag and args.builder and os.getenv('GITHUB_ACTIONS')=='true'
+                          and os.getenv('GITHUB_REPOSITORY')=='Alekshas/lampa-vault'
+                          and ((event=='push' and ref=='refs/tags/'+args.tag)
+                               or (event=='workflow_dispatch' and ref=='refs/heads/main'))):
+        parser.error('Publish from the GitHub Actions workflow after verification')
+    source=ROOT/'release-source' if args.push else ROOT
+    version=(source/'VERSION').read_text().strip()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?',version):
         raise SystemExit('Expected a release or beta version')
     if args.tag is not None:
-        check_tag(version,args.tag)
-    if args.push and not (args.tag and args.builder and os.getenv('GITHUB_ACTIONS')=='true'
-                          and os.getenv('GITHUB_REPOSITORY')=='Alekshas/lampa-vault'
-                          and os.getenv('GITHUB_REF')=='refs/tags/'+args.tag):
-        parser.error('Publish from the tagged GitHub Actions workflow after verification')
+        check_tag(version,args.tag,source)
     with tempfile.TemporaryDirectory() as name:
         folder=Path(name)/'context'
         folder.mkdir()
-        stage(folder)
+        stage(folder,source)
         if args.push:
             publish(folder,version,args.builder)
             return
