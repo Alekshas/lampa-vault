@@ -1456,8 +1456,12 @@
     function onTimelineUpdate(e){
         if(!activePlay || applying)return;
         var data=e && (e.data||e), road=data && (data.road||data);
-        if(!road || data.hash===undefined || data.received || road.received)return;
+        if(!road || data.hash===undefined)return;
         var receive=activePlay.byHash[String(data.hash)];
+        if(receive && (data.received || road.received)){
+            receive.ignored=normalized(road.percent,road.time,road.duration);
+            return;
+        }
         if(receive)receive(road.percent,road.time,road.duration,'timeline');
     }
     function subscribeTimeline(){
@@ -1485,18 +1489,26 @@
         if(!play.hidden)return;
         play.hidden=false;
         trace(play,'visible');
-        // Older clients may only persist the result in Timeline.view.
+        // A registered Android listener does not guarantee a callback after standby.
+        // Give a normal result priority and compare each entry in playlist order.
         setTimeout(function(){
-            if(activePlay!==play || play.listener || play.updates || document.hidden)return;
-            Object.keys(play.byHash).forEach(function(hash){
+            if(activePlay!==play || play.internal || document.hidden)return;
+            play.order.forEach(function(hash){
                 var receive=play.byHash[hash];
                 if(!receive)return;
-                try{
-                    var road=L.Timeline.view(hash);
-                    if(road)receive(road.percent,road.time,road.duration,'view');
-                }catch(e){}
+                var p=readTimelinePoint(hash,receive.profile);
+                if(p && !(receive.ignored && samePoint(p,receive.ignored)))
+                    receive(p.percent,p.time,p.duration,'view');
             });
         },1200);
+    }
+    function readTimelinePoint(hash,profile){
+        try{
+            var road=L.Timeline.view(hash);
+            if(!road || road.received || (road.profile||0)!==profile)return;
+            var p=normalized(road.percent,road.time,road.duration);
+            if(started(p))return p;
+        }catch(e){}
     }
     function syncTimeline(t,f,restart){
         if(!L.Timeline || !L.Timeline.view || !L.Utils || !L.Utils.hash)return;
@@ -1589,6 +1601,8 @@
         if(!tl)return;
         var nativeHandler=tl.handler, hash=String(tl.hash);
         var last=normalized(tl.percent,tl.time,tl.duration);
+        var initial=last;
+        receive.profile=tl.profile||0;
         function receive(percent,time,duration,source){
             if(activePlay!==play || applying)return;
             var next=normalized(percent,time,duration);
@@ -1596,13 +1610,15 @@
                 if(source!=='view' && !play.empty){play.empty=true;trace(play,'empty');}
                 return;
             }
-            if(samePoint(next,last))return;
+            if(samePoint(next,last) || (source==='view' && samePoint(next,initial)))return;
             last=next;
             play.updates++;
             // Supersede only a waiting checkpoint of the same file. Keep episode boundaries.
             var tail=play.queue[play.queue.length-1];
             if(tail && tail.task.hash===t.hash && tail.file.id===f.id)play.queue.pop();
             var report={session:play.id,source:source,episode:episode};
+            // A recovered point has no reliable exit time. Require its original revision.
+            if(source==='view')report.retry=true;
             if(play.proof)report.online=play.proof;
             var job={task:t,file:f,point:next,report:report,
                 retry:function(){if(last===next)last=saved(t,f);}};
@@ -1613,6 +1629,7 @@
         // A direct Android Timeline.update never calls the per-item handler.
         // Match only the current playlist, and ignore ambiguous identifiers.
         if(hash && hash!=='0' && hash!=='undefined'){
+            play.order.push(hash);
             play.byHash[hash]=play.byHash[hash]===undefined ? receive : null;
             play.tracked++;
         }
@@ -1730,7 +1747,7 @@
         if(online)launch.torrent_hash=item.torrent_hash;
         var play={id:online?online.session:Math.floor(Math.random()*1000000000),proof:online && online.proof,file:files[index].id,
             episode:item.episode,count:files.length,listener:subscribeTimeline(),tracked:0,updates:0,
-            owners:Object.create(null),queue:[],byHash:Object.create(null)};
+            owners:Object.create(null),queue:[],byHash:Object.create(null),order:[]};
         // A playlist survives the internal player's per-episode destroy event.
         // Weak keys let Lampa release the entries without a cleanup timer.
         if(typeof WeakMap==='function')webTimelines=new WeakMap();

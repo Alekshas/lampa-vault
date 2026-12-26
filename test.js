@@ -469,6 +469,54 @@ assert.equal(lastSave().report.episode,11);
 assert.equal(fixture.history[21].time,301);
 assert.equal(revision,prev+8);
 console.log('Visibility fallback for older players OK');
+// Android can keep the listener registered but return from sleep without an event.
+{
+    const savedFixture=fixture, oldTimeline=L.Timeline, stored=L.Storage;
+    const mem={}, roads={};
+    fixture={...series,name:'Sleep',total:11,files:episodes,tracks:episodes.map(e=>({...e,ready:true})),history:{}};
+    L.Storage={field:stored.field,get:k=>structuredClone(mem[k]),set:(k,v)=>mem[k]=structuredClone(v)};
+    function device(){
+        let api,update,events={},timers=[];
+        const doc={hidden:false,addEventListener(k,fn){events[k]=fn}};
+        L.Timeline={listener:{follow:(n,fn)=>update=fn},
+            view:hash=>({hash,time:0,duration:0,percent:0,...roads[hash]}),
+            update(p){roads[p.hash]=p;update({data:{hash:p.hash,road:p}})}};
+        vm.runInNewContext(f.replace('    boot();','    boot();exportApi({details});'),
+            {window:{Lampa:L,jQuery:$mock,appready:true,navigator:{userAgent:'Android Xiaomi'}},document:doc,
+             location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,
+             setInterval(){},setTimeout(fn){timers.push(fn)},clearTimeout,exportApi:v=>api=v});
+        function visible(value){doc.hidden=!value;events.visibilitychange()}
+        return {start(){api.details(hash,'content',series.key,false,false,20);visible(false);return android.timeline.hash},
+            wake(){visible(true);while(timers.length)timers.shift()()},show(){visible(true)}};
+    }
+    let tv=device(), key=tv.start();
+    assert.equal(lastEvent().listener,true);
+    const before=revision;
+    tv.wake();
+    assert.equal(revision,before,'no result must not invent progress');
+    key=tv.start();
+    roads[key]={time:735,duration:1470,percent:50};
+    tv.wake();
+    assert.equal(fixture.history[20].time,735);
+    assert.equal(lastSave().report.source,'view');
+    assert.equal(lastSave().report.retry,true);
+    key=tv.start();
+    tv.show();
+    L.Timeline.update({hash:key,time:420,duration:1470,percent:29});
+    tv.wake();
+    assert.equal(revision,before+2,'normal result delivered twice');
+    key=tv.start();
+    L.Timeline.update({hash:key,time:35,duration:1470,percent:2,received:true});
+    tv.wake();
+    assert.equal(fixture.history[20].time,420,'remote point echoed');
+    key=tv.start();
+    L.Timeline.update({hash:key,time:440,duration:1470,percent:30});
+    roads[key]={time:615,duration:1470,percent:42};
+    tv.wake();
+    assert.equal(fixture.history[20].time,615,'previous update blocked later silent result');
+    fixture=savedFixture;L.Timeline=oldTimeline;L.Storage=stored;
+    console.log('Android standby: silent timeline, delayed callback, no result and remote echo OK');
+}
 const actions=testApi.cardActions;
 {
     const status=testApi.releaseStatus, active={progress:.35,state:'downloading',speed:5.2*1024**2,eta:719,left:1024};
