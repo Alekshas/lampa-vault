@@ -211,8 +211,9 @@
         if (/^(stopped|paused)/.test(t.state)) return 'Пауза · '+pct(t.progress);
         return pct(t.progress) + (t.speed ? ' · '+bytes(t.speed)+'/с' : ' · ожидание');
     }
-    var indexed, byGroup, byHash, readyByCard, seasonByCard, resumeByCard;
+    var indexed, indexedGroups, byGroup, byHash, readyByCard, seasonByCard, resumeByCard;
     function indexLibrary(){
+        indexedGroups=[];
         byGroup=Object.create(null);
         byHash=Object.create(null);
         readyByCard=Object.create(null);
@@ -220,8 +221,10 @@
         resumeByCard=Object.create(null);
         cache.forEach(function(t){
             var key=groupKey(t);
-            (byGroup[key] || (byGroup[key]=[])).push(t);
+            if(!byGroup[key])indexedGroups.push({key:key,rows:byGroup[key]=[]});
+            byGroup[key].push(t);
             byHash[t.hash]=t;
+            t.slots=null;
         });
         indexed=cache;
     }
@@ -231,14 +234,9 @@
     }
     // Keep the catalogue id from the original Lampa card. Torrent names are not titles.
     function groupKey(t){return t.key || 'hash-'+t.hash;}
-    function groups(items){
-        var byKey={}, out=[];
-        items.forEach(function(t){
-            var k=groupKey(t);
-            if(!byKey[k]){byKey[k]={key:k,rows:[]};out.push(byKey[k]);}
-            byKey[k].rows.push(t);
-        });
-        return out;
+    function groups(){
+        if(indexed!==cache)indexLibrary();
+        return indexedGroups;
     }
     function field(k,v){try{return L.Storage.field(k)||v;}catch(e){return v;}}
     function source(){return field('source','cub')==='tmdb'?'tmdb':'cub';}
@@ -344,23 +342,22 @@
         }
         for(var c=0;c<4;c++)next();
     }
-    function downloads(){return cache.filter(function(t){return !t.pick;});}
+    function downloads(items){return items.filter(function(t){return !t.pick;});}
     function shortStatus(rows){
         if(!rows.length)return '';
-        var chosen=rows.filter(function(t){return !t.pick;});
-        var failed=chosen.filter(problem);
+        var failed=rows.filter(problem);
         if(failed.length)return problem(failed[0]);
-        if(chosen.some(function(t){return t.selectionStuck;}))return 'Докачка не началась';
-        if(chosen.some(function(t){return /^checking/.test(t.state);}))return 'Проверка файлов';
-        if(chosen.some(function(t){return t.state==='moving';}))return 'Перемещение';
-        var left=chosen.filter(function(t){return t.progress<1;});
+        if(rows.some(function(t){return t.selectionStuck;}))return 'Докачка не началась';
+        if(rows.some(function(t){return /^checking/.test(t.state);}))return 'Проверка файлов';
+        if(rows.some(function(t){return t.state==='moving';}))return 'Перемещение';
+        var left=rows.filter(function(t){return t.progress<1;});
         if(left.length){
             if(left.every(function(t){return t.state==='queuedDL';}))return 'В очереди';
             if(left.every(function(t){return t.state==='stalledDL';}))return 'Ожидание данных';
             var paused=left.every(function(t){return /^(paused|stopped)/.test(t.state);});
             return (paused?'Пауза':'Загрузка')+(left.length===1?' · '+pct(left[0].progress):'');
         }
-        if(chosen.some(function(t){return t.ready<t.total;}))return 'Файлы недоступны';
+        if(rows.some(function(t){return t.ready<t.total;}))return 'Файлы недоступны';
         return '';
     }
     // Count playable slots and find the last selected episode in one pass.
@@ -369,9 +366,8 @@
         if(!rows.length)return 0;
         if(key in readyByCard)return readyByCard[key];
         var tv=key.indexOf('ln-tv-')===0, seen=Object.create(null), count=0;
-        var season={number:0,max:0,ambiguous:false,mixed:false};
+        var season={number:0,max:0,ambiguous:false};
         rows.forEach(function(t){
-            if(t.pick)return;
             if(!tv || !t.tracks){
                 count+=t.ready||0;
                 season.ambiguous=true;
@@ -381,7 +377,6 @@
                 var slot=episodeSlot(t,f), id=slot.season+':'+slot.id;
                 if(f.ready && !seen[id]){seen[id]=true;count++;}
                 if(slot.season<0 || !slot.episode){season.ambiguous=true;return;}
-                if(season.number && season.number!==slot.season)season.mixed=true;
                 if(slot.season>season.number){season.number=slot.season;season.max=0;}
                 if(slot.season===season.number)season.max=Math.max(season.max,slot.episode);
             });
@@ -550,6 +545,7 @@
             if(calendarView && calendarView.key===key)calendarView.paint();
             return;
         }
+        delete resumeByCard[key];
         notices[key]=noticeFor(key);
         jq('.ln-actions').each(function(){if(jq(this).attr('data-ln')===key)updateButton(this);});
         jq('.card').each(function(){if(movieKey(this.card_data)===key)feedMark(this);});
@@ -713,9 +709,13 @@
         var timer=setTimeout(function(){send();},4200);
         refresh(function(){
             if(sent)return;
-            var items=groups(cache).filter(function(g){return g.key.indexOf('ln-')===0;});
-            if(watching)items=items.filter(function(g){return continuation(g.rows);})
-                .sort(function(a,b){return continuation(b.rows).rev-continuation(a.rows).rev;});
+            var items=[];
+            groups().forEach(function(group){
+                if(group.key.indexOf('ln-')!==0)return;
+                var point=watching && continuation(group.rows);
+                if(!watching || point)items.push({key:group.key,rows:group.rows,rev:point && point.rev});
+            });
+            if(watching)items.sort(function(a,b){return b.rev-a.rev;});
             if(!items.length)return send();
             loadPage(items,1,function(page){
                 var cards=page.results.filter(function(d){return !d.lnLocal;});
@@ -848,14 +848,14 @@
                 res.tasks.length!==hashes.length || res.tasks.some(function(t,i){return !t || t.hash!==hashes[i];}))
                 return failed('Обновите список загрузок');
             var total=counted(res.tasks.length,'раздача','раздачи','раздач')+
-                ' · '+counted(res.fileCount,'файл','файла','файлов')+' · ≈ '+volume(res.size);
+                ' · '+counted(res.fileCount,'файл','файла','файлов')+' · Загружено ≈ '+volume(res.size);
             box.el.find('small').text(total+' · Удаление необратимо');
             token=res.token;
             box.buttons.eq(1).attr('aria-disabled','false');
         },failed);
     }
     function catalog(object){
-        var all=groups(downloads()), comp, gridNode;
+        var all=groups(), comp, gridNode;
         var removal={where:'content',root:function(){return comp.render(true);}};
         function destroyed(){return removal.dead;}
         function destroy(){
@@ -891,7 +891,7 @@
                 loadPage(all,1,function(data){if(!removal.dead)self.build(data);},destroyed);
             }
             if(all.length)build();
-            else refresh(function(){all=groups(downloads());build();},function(err){note(err);if(!removal.dead)self.empty();});
+            else refresh(function(){all=groups();build();},function(err){note(err);if(!removal.dead)self.empty();});
         }
         function next(resolve,reject){
             loadPage(all,object.page||1,function(data){if(!removal.dead)(data.results.length?resolve(data):reject());},destroyed);
@@ -923,12 +923,20 @@
         }
         return comp;
     }
+    // A second card can have the same component and even the same movie.
+    function beginOpening(){
+        var seq=++openingSeries;
+        function active(){return L.Activity && L.Activity.active && L.Activity.active();}
+        var owner=active();
+        return function(){return seq===openingSeries && active()===owner;};
+    }
     function openGrid(){
-        var where=L.Controller.enabled().name;
+        var where=L.Controller.enabled().name, current=beginOpening();
         refresh(function(res){
-            if(!downloads().length || !L.Component || (!L.Maker && !L.InteractionCategory))return library(where);
+            if(!current())return;
+            if(!cache.length || !L.Component || (!L.Maker && !L.InteractionCategory))return library(where);
             L.Activity.push({url:'',component:libraryId,page:1,title:libraryTitle(res),source:source()});
-        },function(msg){back(where);note(msg);});
+        },function(msg){if(current()){back(where);note(msg);}});
     }
     function torrentLabel(t){
         if(!t.files || !t.key || t.key.indexOf('ln-tv-')!==0)return t.name;
@@ -959,19 +967,20 @@
         return videos.length===1 && videos[0].url && videos[0].progress===1 ? videos[0] : null;
     }
     function openFiles(key,where,fromDisk){
+        var current=beginOpening();
         refresh(function(){
+            if(!current())return;
             var rows=matches(key);
             if(!rows.length){back(where);note('Загрузка больше не найдена');return;}
             if(fromDisk || key.indexOf('ln-tv-')===0)return openSeasons(key,where);
             if(rows.length===1)return enterTask(rows[0],where,key);
             library(where,key);
-        },function(msg){back(where);note(msg);});
+        },function(msg){if(current()){back(where);note(msg);}});
     }
     function displayPosition(label){
         return String(label||'').replace(/^С(\d+) · Серия /,'Сезон $1 · Серия ');
     }
     function cardActions(key,rows){
-        rows=rows.filter(function(t){return !t.pick;});
         if(!rows.length)return {};
         var state={disk:'Файлы'}, t=rows[0];
         var resume=continuation(rows,true);
@@ -999,12 +1008,12 @@
         }
         return state;
     }
-    var themes=[['Лаванда','#dbc9ff','#a995e4'],['Ирис','#bfcaff','#94a4f5'],['Сирень','#f0c5ef','#d693db']];
+    var themes=[['#dbc9ff','#a995e4'],['#bfcaff','#94a4f5'],['#f0c5ef','#d693db']];
     var paletteIndex=0;
     function resumeAccent(n){
         paletteIndex=themes[n]?n:0;
         var style=document.documentElement && document.documentElement.style;
-        if(style && style.setProperty)style.setProperty('--ln-resume-accent',themes[paletteIndex][1]);
+        if(style && style.setProperty)style.setProperty('--ln-resume-accent',themes[paletteIndex][0]);
     }
     function leadResume(bar){
         var resume=bar.children('.ln-resume')[0], disk=bar.children('.ln-all')[0], el=bar[0];
@@ -1148,7 +1157,7 @@
     }
     function updateLibrary(res){
         var previous=idle.ticks && indexed===cache && readyByCard, groups=byGroup;
-        cache=res.items.filter(function(t){return !t.pick;});
+        cache=downloads(res.items);
         indexLibrary();
         lastHeading=libraryHeading(res);
         readBudget(res);
@@ -1156,7 +1165,7 @@
         prunePosters();
         cache.forEach(function(t){
             if(typeof res.zidoo==='boolean')t.zidoo=res.zidoo;
-            t.watch=summary(t);
+            t.watch=summary(t,true);
         });
         if(showPickerSpace)showPickerSpace(res);
         updateCalendars();
@@ -1172,9 +1181,11 @@
         });
     }
     function library(where, key) {
+        var current=beginOpening();
         refresh(function(res){
+            if(!current())return;
             var rows=[], found=matches(key), filter=found.length>0;
-            (filter ? found : downloads()).forEach(function(t){
+            (filter ? found : cache).forEach(function(t){
                 rows.push({title:safe(t.name),subtitle:statLine(t),
                     onDraw:function(a,item){
                         var node=a && a.jquery ? a : (item && item.jquery ? item : null);
@@ -1186,7 +1197,7 @@
             if(!rows.length) rows.push({title:'Пока нет загрузок',subtitle:'В разделе «Торренты» удерживайте ОК на раздаче',onSelect:function(){back(where);}});
             rows.push({title:'Обновить',subtitle:'На компьютере можно вставить magnet или ссылку на .torrent (Ctrl+V / ⌘V)',onSelect:function(){library(where,key);}});
             show(libraryTitle(res),rows,function(){back(where);});
-        },function(s){back(where);note(s);});
+        },function(s){if(current()){back(where);note(s);}});
     }
     function episodeInfo(name,key,folder,release,manual){
         if(!key || key.indexOf('ln-tv-')!==0)return {};
@@ -1217,6 +1228,15 @@
         return {season:season,episode:ep ? +ep[1] : undefined};
     }
     function episodeSlot(t,f){
+        // A catalogue row and its tracks live only for this list snapshot.
+        // Live file responses and manual season overrides are parsed afresh.
+        if(byHash && byHash[t.hash]===t){
+            if(!t.slots)t.slots=Object.create(null);
+            return t.slots[f.id] || (t.slots[f.id]=parseSlot(t,f));
+        }
+        return parseSlot(t,f);
+    }
+    function parseSlot(t,f){
         var info=identify(t,f), n=info.season, ep=info.episode;
         if(n===undefined){
             var pack=/(?:сезон[ыа]?|seasons?|s)[ ._-]*\d+\s*[-–—,+&]\s*s?\d/i.test((t.name||'')+'/'+f.name);
@@ -1242,20 +1262,30 @@
                     item=group.byId[id]={id:id,episode:ep,season:n,variants:[],label:ep===undefined || n<0?f.name.split('/').pop():'Серия '+ep};
                     group.items.push(item);
                 }
-                var v={t:t,f:f}, a=item.best;
-                if(!a || (!a.f.url && f.url) || (f.url && a.f.url && saved(t,f).rev>saved(a.t,a.f).rev) ||
-                    (!a.f.url && !f.url && f.progress>a.f.progress))item.best=v;
-                item.variants.push(v);
+                item.variants.push({t:t,f:f});
             });
         });
         list.forEach(function(g){
+            updateVariants(g);
             g.items.sort(function(a,b){
                 if(g.number<0 && a.best.t!==b.best.t)return tasks.indexOf(a.best.t)-tasks.indexOf(b.best.t);
                 return (a.episode===undefined?10000:a.episode)-(b.episode===undefined?10000:b.episode) || sortFiles(a.best.f,b.best.f);
             });
-            g.ready=g.items.filter(function(it){return it.best.f.url;}).length;
         });
         return list.sort(function(a,b){return (a.number>0?a.number:1000-a.number)-(b.number>0?b.number:1000-b.number);});
+    }
+    function updateVariants(g){
+        g.ready=0;
+        g.items.forEach(function(item){
+            if(!item.variants.length)return;
+            item.best=item.variants.reduce(function(a,v){
+                if(!a.f.url && v.f.url)return v;
+                if(v.f.url && a.f.url && saved(v.t,v.f).rev>saved(a.t,a.f).rev)return v;
+                if(!a.f.url && !v.f.url && v.f.progress>a.f.progress)return v;
+                return a;
+            });
+            if(item.best.f.url)g.ready++;
+        });
     }
     function seasonQueue(g,choice,title){
         var items=[],files=[],tasks=[],selected;
@@ -1275,6 +1305,21 @@
             if(v===choice)selected=entry;
             items.push(entry);files.push(v.f);tasks.push(v.t);
         });
+        return continuousQueue(selected,items,files,tasks);
+    }
+    // Preserve both directions within the selected run. Missing or unavailable
+    // episodes must not silently advance the player into a later block.
+    function continuousQueue(selected,items,files,tasks){
+        function adjacent(i,j){
+            return items[i].season===items[j].season && items[i].episode+1===items[j].episode;
+        }
+        if(selected && selected.episode!==undefined){
+            var lo=items.indexOf(selected), hi=lo+1;
+            while(lo>0 && adjacent(lo-1,lo))lo--;
+            while(hi<items.length && adjacent(hi-1,hi))hi++;
+            items=items.slice(lo,hi);files=files.slice(lo,hi);
+            if(tasks)tasks=tasks.slice(lo,hi);
+        }
         return {selected:selected,items:items,files:files,tasks:tasks};
     }
     function episodeTitle(name,info){
@@ -1308,18 +1353,20 @@
         return t.tracks || (t.files||[]).filter(function(f){return f.video && f.priority;})
             .map(function(f){return {id:f.id,name:f.name,ready:!!f.url,online:!!f.online};});
     }
-    function summary(t){
+    function summary(t,forCard){
         // The files response carries current history even if the card still shows an old episode.
         var tracks=watchTracks(t);
         if(!t.history || !Object.keys(t.history).length)return {count:0,total:tracks.length,rev:0};
-        var files=tracks.slice().sort(sortFiles), latest=0, at=-1, count=0;
+        // Series resume is decided across all releases, never per torrent.
+        var series=forCard && (t.key||'').indexOf('ln-tv-')===0;
+        var files=series?tracks:tracks.slice().sort(sortFiles), latest=0, at=-1, count=0;
         files.forEach(function(f,i){
             var p=saved(t,f);
             if(finished(p))count++;
             if(started(p) && p.rev>latest){at=i;latest=p.rev;}
         });
         var out={count:count,total:files.length,rev:latest};
-        if(at<0)return out;
+        if(series || at<0)return out;
         var target=files[at];
         if(finished(saved(t,target))){
             target=null;
@@ -1420,12 +1467,17 @@
     }
     function continuation(rows,suggest){
         var key=rows.length && rows[0].key;
-        if(key && key.indexOf('ln-tv-')===0 && rows.some(function(t){return !t.pick && t.watch && t.watch.rev>0;})){
-            // Cache only catalogue results. Files fetched at launch always win.
-            if(suggest || indexed!==cache || rows!==byGroup[key])return seriesPoint(rows,suggest);
-            if(!(key in resumeByCard))resumeByCard[key]=seriesPoint(rows);
-            return resumeByCard[key];
+        if(key && indexed===cache && rows===byGroup[key]){
+            if(!(key in resumeByCard))resumeByCard[key]=resumePoint(rows,true);
+            var point=resumeByCard[key];
+            return point && point.action && !suggest ? undefined : point;
         }
+        return resumePoint(rows,suggest);
+    }
+    function resumePoint(rows,suggest){
+        var key=rows.length && rows[0].key;
+        if(key && key.indexOf('ln-tv-')===0 && rows.some(function(t){return !t.pick && t.watch && t.watch.rev>0;}))
+            return seriesPoint(rows,suggest);
         var latest;
         rows.forEach(function(t){
             var point=t.watch && t.watch.resume;
@@ -1712,13 +1764,16 @@
         if(old && started(old))return normalized(old.percent,old.time,old.duration);
     }
     function manageHistory(key,where){
-        function leave(){back(where);}
-        function fail(msg){leave();note(msg);}
+        var current=beginOpening();
+        function leave(){if(current())back(where);}
+        function fail(msg){if(current()){leave();note(msg);}}
         function chooseTask(t){
             call('files',{hash:t.hash},function(task){
+                if(!current())return;
                 var files=task.files.filter(function(f){return f.video && f.url;}).sort(sortFiles);
                 if(!files.length)return fail('Нет готовых видео');
                 function list(){
+                    if(!current())return;
                     show('История просмотра на NAS',files.map(function(f){
                         var name=f.name.split('/').pop(), label=episodeTitle(name,identify(task,f));
                         return {title:safe(label),subtitle:(progressText(saved(task,f))||'Без отметки')+' · '+safe(name),
@@ -1747,7 +1802,7 @@
                 list();
             },fail);
         }
-        var tasks=matches(key).filter(function(t){return !t.pick;});
+        var tasks=matches(key);
         if(tasks.length===1)return chooseTask(tasks[0]);
         show('Выберите раздачу',tasks.map(function(t){return {title:safe(t.name),subtitle:statLine(t)+' · '+t.hash.slice(0,8),onSelect:function(){chooseTask(t);}};}),leave);
     }
@@ -1764,20 +1819,45 @@
     function destination(t){
         return useSmb(t)?'На Zidoo':'Здесь';
     }
-    // A ready grid can stay open indefinitely. Refresh the whole queue's positions in one
-    // request without changing the selected file. SMB reads the position on the server.
-    function playSelection(item,playlist,where,t,files,owners){
-        if(useSmb(t))return playReady(item,playlist,where,t,files,owners);
-        var seq=++openingSeries;
-        function fail(msg){if(seq===openingSeries){back(where);note(msg);}}
+    // Revalidate the queue immediately before launch, including SMB. A restart
+    // invalidates all signed URLs, but never changes which file the user chose.
+    function playSelection(item,playlist,where,t,files,owners,restart,current){
+        current=current || beginOpening();
+        var changed='Список изменился. Откройте его заново.';
+        function fail(msg){if(current()){back(where);note(msg);}}
         call('list',{},function(res){
-            if(seq!==openingSeries)return;
-            var histories=Object.create(null);
-            res.items.forEach(function(row){if(!row.pick)histories[row.hash]=row.history||{};});
-            var tasks=owners||[t];
-            if(tasks.some(function(task){return !histories[task.hash];}))return fail('Список изменился. Откройте его заново.');
-            tasks.forEach(function(task){task.history=histories[task.hash];});
-            playReady(item,playlist,where,t,files,owners);
+            if(!current())return;
+            var rows=Object.create(null), stale=[], next=0;
+            res.items.forEach(function(row){if(!row.pick)rows[row.hash]=row;});
+            var tasks=owners || [t];
+            if(tasks.some(function(task){
+                var row=rows[task.hash];
+                if(!row || row.key!==task.key)return true;
+                task.history=row.history||{};
+                if(task.instance!==res.instance && stale.indexOf(task)<0)stale.push(task);
+            }))return fail(changed);
+            function launch(){
+                if(!current())return;
+                if(next===stale.length)return playReady(item,playlist,where,t,files,owners,restart);
+                var task=stale[next++];
+                call('files',{hash:task.hash},function(fresh){
+                    if(!current())return;
+                    if(fresh.hash!==task.hash || fresh.key!==task.key || fresh.pick || fresh.instance!==res.instance)return fail(changed);
+                    var byId=Object.create(null);
+                    fresh.files.forEach(function(f){if(f.video && f.priority && f.url)byId[f.id]=f;});
+                    for(var i=0;i<files.length;i++){
+                        if(owners && owners[i]!==task)continue;
+                        var file=byId[files[i].id];
+                        if(!file || file.name!==files[i].name)return fail(changed);
+                        files[i]=file;
+                        playlist[i].url=origin+file.url;
+                    }
+                    task.history=fresh.history||{};
+                    task.zidoo=fresh.zidoo;
+                    launch();
+                },fail);
+            }
+            launch();
         },fail);
     }
     function playReady(item,playlist,where,t,files,owners,restart,online){
@@ -1959,6 +2039,36 @@
     // Only the open grid owns this timer. Serialize requests, including across seasons.
     function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
         var timer=null, request=null, generation=0, stopped=false;
+        var labels=['speed','eta','noPeers','incomplete','left','progress','size'];
+        var status=['state','failure','selectionStuck','recoveryRequired','startPending','zidoo'];
+        function differs(a,b,fields){
+            return fields.some(function(field){return a[field]!==b[field];});
+        }
+        // Commit only a complete poll. Non-structural updates retain the file
+        // objects already referenced by the season tabs and their variants.
+        function merge(old,fresh,changes){
+            if(old===fresh)return old;
+            if(!old || old.name!==fresh.name || old.season!==fresh.season ||
+                old.files.length!==fresh.files.length || old.files.some(function(f,i){
+                    var next=fresh.files[i];
+                    return f.id!==next.id || f.name!==next.name || f.video!==next.video ||
+                        f.priority!==next.priority || f.size!==next.size;
+                })){
+                changes.structure=true;
+                return fresh;
+            }
+            if(differs(old,fresh,labels))changes.label=true;
+            if(differs(old,fresh,status) || old.historyRev!==fresh.historyRev ||
+                (fresh.historyRev===undefined && JSON.stringify(old.history)!==JSON.stringify(fresh.history)))changes.tiles=true;
+            labels.concat(status).forEach(function(field){old[field]=fresh[field];});
+            old.instance=fresh.instance;old.historyRev=fresh.historyRev;old.history=fresh.history;
+            old.files.forEach(function(file,i){
+                var next=fresh.files[i];
+                if(file.progress!==next.progress || !!file.url!==!!next.url || file.online!==next.online)changes.tiles=true;
+                file.progress=next.progress;file.url=next.url;file.online=next.online;
+            });
+            return old;
+        }
         function wake(){
             rest.wakeGrid=null;
             clearTimeout(timer);
@@ -1988,7 +2098,7 @@
             if(rest && rest.wakeGrid===wake)rest.wakeGrid=null;
             if(!alive())return stop();
             if(!enabled())return schedule(1000);
-            var run=generation, updated=[], rows, i=0, changed=false, previous=Object.create(null);
+            var run=generation, updated=[], rows, i=0, instance, changes={}, previous=Object.create(null);
             tasks.forEach(function(t){previous[t.hash]=t;});
             function valid(){
                 if(stopped || run!==generation || document.hidden)return false;
@@ -2010,28 +2120,35 @@
                     if(row.pick)continue;
                     var old=previous[row.hash];
                     // Do not poll file lists of finished or unchanged failed releases.
-                    if(old && old.state===row.state && old.progress===row.progress && old.size===row.size &&
-                        old.speed===row.speed && old.name===row.name && old.failure===row.failure &&
+                    if(old && old.instance===instance && old.historyRev===row.historyRev &&
+                        old.state===row.state && old.progress===row.progress && old.size===row.size &&
+                        old.name===row.name && old.failure===row.failure && old.selectionStuck===row.selectionStuck &&
+                        old.recoveryRequired===row.recoveryRequired && old.startPending===row.startPending &&
                         (old.state==='error' || old.state==='missingFiles' ||
                          (old.files.length && !old.files.some(function(f){return f.video && f.priority && !f.url;})))){
-                        updated.push(old);
+                        if(old.speed!==row.speed){
+                            changes.label=true;
+                            updated.push({same:old,speed:row.speed});
+                        }else updated.push(old);
                         continue;
                     }
                     request=call('files',{hash:row.hash,live:true},function(fresh){
                         if(!valid())return;
-                        if(fresh.hash!==row.hash || fresh.key!==row.key || fresh.pick)return fail();
+                        if(fresh.hash!==row.hash || fresh.key!==row.key || fresh.pick || fresh.instance!==instance)return fail();
                         updated.push(fresh);
-                        changed=true;
                         next();
                     },fail);
                     return;
                 }
-                var structural=updated.length!==tasks.length || tasks.some(function(t,i){return updated[i].hash!==t.hash;});
-                if(changed || structural){
-                    tasks.length=0;
-                    updated.forEach(function(row){tasks.push(row);});
-                }
-                paint(changed || structural,false,structural);
+                changes.structure=updated.length!==tasks.length;
+                updated.forEach(function(fresh,i){
+                    var row=fresh.same || fresh;
+                    if(!tasks[i] || tasks[i].hash!==row.hash)changes.structure=true;
+                    if(fresh.same)row.speed=fresh.speed;
+                    tasks[i]=merge(previous[row.hash],row,changes);
+                });
+                tasks.length=updated.length;
+                paint(!!(changes.structure || changes.tiles || changes.label),false,changes.structure,!!changes.tiles);
                 if(rest && !stopped && canIdle() && tasks.length && tasks.every(function(t){
                     return t.progress===1 && !changing(t) && t.files.length &&
                         !t.files.some(function(f){return f.video && f.priority && !f.url;});
@@ -2043,7 +2160,8 @@
             }
             request=call('list',{scope:key},function(res){
                 if(!valid())return;
-                if(budget && budget(res) && tasks.some(function(t){return t.failure==='space' || t.failure==='full';}))changed=true;
+                instance=res.instance;
+                if(budget && budget(res) && tasks.some(function(t){return t.failure==='space' || t.failure==='full' || t.selectionStuck;}))changes.label=true;
                 rows=res.items.filter(function(r){return (r.key || 'hash-'+r.hash)===key;});
                 next();
             },fail);
@@ -2083,21 +2201,21 @@
     }
     function openSeasons(key,where,resume,remembered,startTasks,picker,restart,suggestion){
         if(closeSeries)closeSeries();
-        var rows=matches(key).filter(function(t){return !t.pick;}), tasks=[], seq=++openingSeries;
+        var rows=matches(key), tasks=[], owns=beginOpening();
         var title=key.indexOf('ln-tv-')===0?'Все серии':'Раздачи NAS', warning='', active=L.Activity.active(), pos=0;
         var movie=active && (active.movie || active.card);
         if(movieKey(movie)===key)title=movie.title||movie.name||title;
         if(movieKey(movie)!==key)try{movie=L.Storage.get(cardSlot(key),'{}').data;}catch(e){}
         if(movie && movie.title)title=movie.title;
-        function fail(msg){back(where);note(msg);}
+        function fail(msg){if(owns()){back(where);note(msg);}}
         function next(){
-            if(seq!==openingSeries || (active && active.component && (L.Activity.active()||{}).component!==active.component))return;
+            if(!owns())return;
             if(pos===rows.length){
                 var groups=displayGroups();
                 if(warning)note(warning);
                 if(!tasks.length){back(where);return;}
                 if(!groups.length)startTasks=true;
-                tasks.forEach(function(t){t.watch=summary(t);});
+                tasks.forEach(function(t){t.watch=summary(t,true);});
                 var at=0, index=0, selected, target=remembered||(restart?resume:continuation(tasks));
                 while(at<groups.length && groups[at].remote)at++;
                 if(target)groups.forEach(function(g,s){
@@ -2128,7 +2246,7 @@
                         });
                     }else note('Список изменился. Выберите серию.');
                 }
-                render(at,index,pending?selected:null,preselect);
+                render(at,index,pending?selected:null,preselect,groups);
                 return;
             }
             var row=rows[pos++];
@@ -2141,31 +2259,42 @@
         function start(group,v,fresh){
             var q=seasonQueue(group,v,title);
             if(!q.selected)return fail('Серия пока недоступна');
-            (fresh?playReady:playSelection)(q.selected,q.items,where,v.t,q.files,q.tasks,fresh && restart);
+            var valid=fresh && q.tasks.every(function(task){return task.instance===v.t.instance;});
+            (valid?playReady:playSelection)(q.selected,q.items,where,v.t,q.files,q.tasks,fresh && restart);
         }
         function displayGroups(){
             var groups=seasonGroups(tasks);
             if(!picker && !warning && key.indexOf('ln-tv-')===0)return withCalendar(groups,key);
             return groups;
         }
-        function render(at,index,pendingPlay,preselect){
-            var groups=displayGroups(), g=groups[at], col=4, top=false, tab=at, closed=false;
+        function render(at,index,pendingPlay,preselect,groups){
+            var g=groups[at], col=4, top=false, tab=at, closed=false;
             var root=jq('<div class="ln-episodes" role="dialog" aria-modal="true" aria-labelledby="ln-heading"><div class="ln-sheet"><div class="ln-header"><button type="button" class="ln-back" aria-label="Назад" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4l-8 8 8 8"/></svg></button><strong id="ln-heading"></strong><small class="ln-device"></small><span></span></div><div class="ln-tabs"></div><div class="ln-tiles"></div><div class="ln-foot"></div></div></div>').appendTo('body');
             var tabs=root.find('.ln-tabs'), grid=root.find('.ln-tiles'), foot=root.find('.ln-foot');
             var stopWatch, offline=false, hideStill;
             var stillMarkup='<img alt="" loading="lazy" decoding="async"><div class="ln-shade"></div>';
             function paintStill(cell,path){
-                if(!path || cell.data('lnStill')===path)return;
-                cell.data('lnStill',path);
-                var url=artwork(path,'w300');
-                if(url)cell.find('img').on('load',function(){this.style.opacity=1;}).attr('src',url);
+                var previous=cell.data('lnStill');
+                if(previous===path || (!previous && !path))return;
+                var img=cell.find('img'), url=artwork(path,'w300');
+                if(previous===undefined)img.on('load',function(){
+                    if(this.complete && this.naturalWidth)this.style.opacity=1;
+                });
+                cell.data('lnStill',path||'');
+                img[0].style.opacity=0;
+                if(url)img.attr('src',url);
+                else img.removeAttr('src');
             }
             root.find('strong').text(title);
             var backdrop=artwork(movie && movie.backdrop_path,'w1280');
             if(backdrop)root[0].style.setProperty('--ln-backdrop','url("'+backdrop.replace(/["\\\n\r]/g,'')+'")');
             root.find('.ln-device').text('На Zidoo · SMB').toggle(!picker && useSmb(tasks[0]));
+            function alive(){
+                if(!closed && (!owns() || !document.body.contains(root[0])))close();
+                return !closed;
+            }
             function goBack(){
-                if(busy || closed)return;
+                if(busy || !alive())return;
                 if(ask)answer(false);else if(page)page.back();else exit();
             }
             // Mouse/touch users have no remote. Keep Back outside the TV focus order.
@@ -2214,7 +2343,7 @@
                 if(picker)picker.back();else back(where);
             }
             var tv=key.indexOf('ln-tv-')===0, page=null, lastIndex={}, taskIndex=0, revision=0, busy=false;
-            var theme=paletteIndex, ask=null, preferred=null, ascent=null, originTile=null;
+            var ask=null, preferred=null, ascent=null, originTile=null;
             // Keep the starting tile while Up crosses the rows on the way to the tabs.
             function locationOfTile(){
                 return g && g.items[index] && {number:g.number,id:g.items[index].id,index:index};
@@ -2237,22 +2366,18 @@
                 season(dest,false);
             }
             var solo=!tv && tasks.length===1;
-            function applyTheme(n){
-                theme=n;
-                root.attr('data-theme',String(theme));
-                root[0].style.setProperty('--ln-accent',themes[n][1]);
-                root[0].style.setProperty('--ln-line',themes[n][2]);
-            }
-            applyTheme(theme);
+            root.attr('data-theme',String(paletteIndex));
+            root[0].style.setProperty('--ln-accent',themes[paletteIndex][0]);
+            root[0].style.setProperty('--ln-line',themes[paletteIndex][1]);
             function reload(){
                 if(busy)return;
                 busy=true;
                 foot.text('Обновляю список…');
                 refresh(function(){
                     busy=false;
-                    if(closed)return;
+                    if(!alive())return;
                     close();invalidate();
-                    if(matches(key).some(function(t){return !t.pick;}))openSeasons(key,where,null,null,true);
+                    if(matches(key).length)openSeasons(key,where,null,null,true);
                     else back(where);
                 },function(msg){busy=false;if(!closed){describe();note(msg);}});
             }
@@ -2272,7 +2397,7 @@
                 cell.find('i').css('width',o.bar||'0%');
             }
             function panel(label,options,prev,mode,columns,selected,keepTop){
-                if(closed || !options.length)return;
+                if(!alive() || !options.length)return;
                 leavePicker();
                 if(!page && g && !top)lastIndex[g.number]=index;
                 preferred=ascent=null;
@@ -2291,7 +2416,7 @@
                     if(o.kind)cell.addClass(o.kind);
                     paintOption(cell,o);
                     bind(cell,false,i,function(){if(!busy && page && page.items[i]===o)o.run();});
-                    if(o.hash)cell.on('hover:long',function(){if(!closed && !ask && !busy && o.more)o.more();});
+                    if(o.hash)cell.on('hover:long',function(){if(alive() && !ask && !busy && o.more)o.more();});
                 });
                 grid.scrollTop(0);
                 L.Controller.collectionSet(root);
@@ -2316,7 +2441,7 @@
                 });
                 return parts.join(' / ') || torrentLabel(t);
             }
-            function optionTask(t,i){
+            function optionTask(t,i,knownTitle){
                 var files=t.files.filter(function(f){return f.video && f.priority;});
                 var ready=files.filter(function(f){return f.url;}).length;
                 var other=t.files.filter(function(f){return f.video && !f.priority;}).length;
@@ -2325,7 +2450,7 @@
                 if(stateLabel==='На NAS' && ready<files.length)stateLabel='Файлы недоступны';
                 var desc=stateLabel+' · '+amount;
                 if(other)desc+=' · Ещё '+counted(other,'файл','файла','файлов');
-                var o=card(releaseTitle(t),desc,function(){
+                var o=card(knownTitle || releaseTitle(t),desc,function(){
                     taskIndex=i;taskPage(t.hash);
                 },'ln-release',first?first.name:t.name);
                 o.meta=tv?releaseName(t):'Раздача '+(i+1);
@@ -2345,7 +2470,7 @@
             }
             function releases(keepTop){
                 if(solo)return taskPage(tasks[0].hash,keepTop===true);
-                var list=tasks.map(optionTask);
+                var list=tasks.map(function(t,i){return optionTask(t,i);});
                 panel('Раздачи · '+tasks.length,list,tv && g?returnToEpisodes:exit,'releases',2,taskIndex,keepTop===true);
             }
             function filmStatus(o,v){
@@ -2355,8 +2480,9 @@
                 o.bar=f.url?'':pct(f.progress);
                 o.hint=problem(v.t)?recovery(v.t):f.name.split('/').pop();
             }
-            function taskPage(h,keepTop){
+            function taskPage(h,keepTop,selectedFile){
                 var t=currentTask(h);
+                if(!alive())return;
                 if(!t)return releases();
                 var options=[], files=t.files.filter(function(f){return f.video && f.priority;}).sort(sortFiles);
                 var film=!tv && files.length===1;
@@ -2394,10 +2520,15 @@
                         filmStatus(o,v);options.unshift(o);
                     }else options.push(o);
                 });
+                if(!options.length){
+                    options.push(card('Назад','Список видео пока недоступен',solo?exit:releases,'','Список обновится автоматически'));
+                    keepTop=false;
+                }
                 var caption=taskCaption(t,files.length);
-                panel(caption,options,solo?exit:releases,film?'film':'task',film?1:2,0,keepTop);
+                var selectedIndex=0;
+                if(selectedFile!==undefined)options.forEach(function(o,i){if(o.file===selectedFile)selectedIndex=i;});
+                panel(caption,options,solo?exit:releases,film?'film':'task',film?1:2,selectedIndex,keepTop);
                 page.owner=h;page.retry=retry;
-                if(!tv && !files.length)page.waiting=true;
             }
             function taskCaption(t,count){
                 var status=releaseStatus(t);
@@ -2409,7 +2540,7 @@
                 if(f)return {t:t,f:f};
             }
             function offerOnline(group,it,v,fromStart){
-                if(closed || ask || busy || picker || !canStream(v.f))return;
+                if(!alive() || ask || busy || picker || !canStream(v.f))return;
                 var f=v.f, t=v.t, p=saved(t,f);
                 var label=group.title+' · '+it.label;
                 var detail=!fromStart && p.time && !finished(p)?'Продолжить с '+clock(p.time):status(v);
@@ -2424,7 +2555,7 @@
                     box.buttons.eq(0).attr('aria-disabled','true');
                     box.el.find('small').text('Получаю список файлов TorrServer…');
                     askFocus(1);
-                    function current(){return !closed && ask===box && seq===openingSeries;}
+                    function current(){return alive() && ask===box;}
                     prepareOnline(t,f,box,function(url,session,auth){
                         if(!current())return;
                         if(document.hidden || !document.body.contains(root[0]))return answer(false);
@@ -2444,6 +2575,7 @@
                 L.Controller.collectionSet(ask.el);askFocus(0);
             }
             function startVariant(h,id){
+                if(!alive())return;
                 groups.some(function(group){
                     return group.items.some(function(it){
                         return it.variants.some(function(v){
@@ -2499,7 +2631,7 @@
                     foot.text('Передаю выбор на NAS…');
                     call('choose',{hash:h,ids:chosen.map(function(f){return f.id;}),selection:picker?picker.selection:undefined},function(result){
                         busy=false;
-                        if(closed)return;
+                        if(!alive())return refresh(function(){invalidate();});
                         note(selectionMessage(result));
                         if(!picker && !proposed)return reload();
                         close();back(where);refresh(function(){invalidate();});
@@ -2520,15 +2652,15 @@
                     }
                 }
                 function paintStills(){
-                    if(closed || page!==view || section<0)return;
+                    if(!alive() || page!==view || section<0)return;
                     var slot=calendars[key+':'+sections[section].number], data=slot && slot.data;
-                    if(!data || !data.stills)return;
+                    var stills=data && data.stills || {};
                     var mask=spoilerMask(picker?matches(key):tasks,sections[section].number);
                     view.items.forEach(function(o,i){
                         if(!o.episode)return;
                         var cell=grid.children().eq(i);
                         cell.toggleClass('ln-spoiler',!!(mask && mask(o.episode)));
-                        paintStill(cell,data.stills[o.episode]);
+                        paintStill(cell,stills[o.episode]);
                     });
                 }
                 function switchSection(i,stay){
@@ -2578,8 +2710,7 @@
                 layout();
                 calendarView={key:key,paint:paintStills};
                 showPickerSpace=function(res){
-                    if(closed || page!==view)return;
-                    if(!document.body.contains(root[0]))return close();
+                    if(!alive() || page!==view)return;
                     capacity=res && {free:res.free,pendingBytes:res.pendingBytes};
                     total();
                 };
@@ -2594,11 +2725,11 @@
                 call(route,payload,function(){
                     busy=false;
                     if(route==='delete')note('Раздача удалена через qBittorrent');
-                    if(!closed)reload();else refresh(function(){invalidate();});
+                    if(alive())reload();else refresh(function(){invalidate();});
                 },function(msg){busy=false;if(!closed){describe();note(msg);}});
             }
             function answer(yes){
-                if(!ask || closed || busy)return;
+                if(!ask || !alive() || busy)return;
                 if(yes && ask.start)return ask.start();
                 var box=ask;ask=null;
                 box.el.remove();L.Controller.collectionSet(root);focus();
@@ -2609,9 +2740,9 @@
             function review(h){
                 var stamp=++revision;
                 call('review',{key:key,hashes:[h]},function(info){
-                    if(closed || revision!==stamp || ask || !page || page.owner!==h)return;
+                    if(!alive() || revision!==stamp || ask || !page || page.owner!==h)return;
                     if(info.hash!==h || info.key!==key || !info.files || !info.files.length || !info.token)return note('Состав недоступен');
-                    var total=(tv?torrentLabel(info)+' · ':'')+'Файлов в раздаче: '+info.files.length+' · '+bytes(info.size)+' · Удаление необратимо';
+                    var total=(tv?torrentLabel(info)+' · ':'')+'Файлов в раздаче: '+info.files.length+' · Загружено ≈ '+volume(info.size)+' · Удаление необратимо';
                     var box=choiceBox(root,'Удалить раздачу с NAS?',info.name,total,'Удалить файлы',function(yes){
                         if(ask===box)answer(yes);
                     });
@@ -2681,7 +2812,7 @@
                 panel(g.items[i].label,opts,prev,'history',2);
             }
             function select(i){
-                if(closed || page || busy)return;
+                if(!alive() || page || busy)return;
                 index=i;
                 var it=g.items[i];
                 if(it.air){
@@ -2729,6 +2860,7 @@
                 return (/^(paused|stopped)/.test(v.t.state)?'Пауза':f.progress?'Загрузка':'Ожидание')+' · '+pct(f.progress);
             }
             function highlight(){
+                if(!alive())return;
                 var elem=top?tabs.children().eq(tab):grid.children().eq(index);
                 root.find('.ln-hot').removeClass('ln-hot');
                 elem.addClass('ln-hot');
@@ -2784,7 +2916,7 @@
                 foot.text(top?'← →  Выбрать вкладку    ·    ↓  Перейти к сериям':(index+1)+' / '+g.items.length+'   ·   '+(v.f.url?'Удерживайте ОК для отметки   ·   ':'')+v.f.name.split('/').pop());
             }
             function focus(){
-                if(closed || ask)return;
+                if(!alive() || ask)return;
                 var elem=top?tabs.children().eq(tab):grid.children().eq(index);
                 L.Controller.collectionFocus(elem,root);
                 highlight();
@@ -2795,18 +2927,18 @@
                 // appears beneath a stationary pointer. Only real motion may
                 // move focus. Sync Navigator as well as the visible highlight.
                 node.on('mousemove',function(e){
-                    if(closed || ask || busy || (pointerX===e.clientX && pointerY===e.clientY))return;
+                    if(!alive() || ask || busy || (pointerX===e.clientX && pointerY===e.clientY))return;
                     pointerX=e.clientX;pointerY=e.clientY;
                     if(top===header && (header?tab:index)===i)return;
                     L.Controller.collectionFocus(node,root);
                 }).on('hover:focus',function(){
-                    if(closed || ask || busy)return;
+                    if(!alive() || ask || busy)return;
                     if(header && !top)rememberOrigin();
                     if(!header && (top || i!==index))preferred=ascent=null;
                     top=header;
                     if(top){if(tab!==i){tab=i;changeTab(i);}}else index=i;
                     highlight();
-                }).on('hover:enter',function(){if(!closed && !ask && !busy)run();});
+                }).on('hover:enter',function(){if(alive() && !ask && !busy)run();});
             }
             function action(label,fn){
                 var i=tabs.children().length;
@@ -2868,7 +3000,7 @@
                 cell.find('small').text(line);
                 cell.find('i').css('width',fraction+'%');
             }
-            function repaint(changed,failed,structural){
+            function repaint(changed,failed,structural,tiles){
                 var connectionChanged=offline!==failed;
                 offline=failed;
                 if(!changed && !structural){if(connectionChanged)describe();return;}
@@ -2877,7 +3009,9 @@
                     note('Раздача больше не найдена');return;
                 }
                 solo=!tv && tasks.length===1;
-                var fresh=displayGroups(), old=g, prev=groups, oldTab=tab, oldIndex=index;
+                if(!structural && !tiles && !page){if(connectionChanged)describe();return;}
+                if(tiles && !structural)groups.forEach(updateVariants);
+                var fresh=structural?displayGroups():groups, old=g, prev=groups, oldTab=tab, oldIndex=index;
 
                 function locate(list,prop,value){
                     for(var j=0;j<list.length;j++)if(list[j][prop]===value)return j;
@@ -2905,18 +3039,20 @@
                         if(!current)return releases();
                         taskIndex=locate(tasks,'hash',page.owner);
                         // If retry disappears after an external start, never move focus to Delete.
-                        if(page.retry!==retryLabel(current))return taskPage(page.owner,top);
+                        if(structural || page.retry!==retryLabel(current)){
+                            var selected=page.items[index];
+                            return taskPage(page.owner,top,selected && selected.file);
+                        }
                         if(page.mode==='task')root.find('.ln-header span').text(taskCaption(current,
                             current.files.filter(function(f){return f.video && f.priority;}).length));
                     }
-                    if(page.waiting && !ask && currentTask(page.owner).files.some(function(f){return f.video && f.priority;}))return taskPage(page.owner,top);
                     if(newTabs){
                         updateTab();if(!ask){L.Controller.collectionSet(root);focus();}
                     }
                     var entries=grid.children();
                     page.items.forEach(function(o,i){
                         if(page.mode==='releases' && i<tasks.length){
-                            var update=optionTask(tasks[i],i);
+                            var update=optionTask(tasks[i],i,o.name);
                             o.name=update.name;o.meta=update.meta;o.desc=update.desc;o.bar=update.bar;o.hint=update.hint;o.more=update.more;
                             paintOption(entries.eq(i),o);
                         }else if(o.kind==='ln-retry'){
@@ -2960,13 +3096,13 @@
                         '<b></b><small></small><i></i></div>').appendTo(grid);
                     paintCell(cell,it);
                     bind(cell,false,i,function(){select(i);});
-                    cell.on('hover:long',function(){if(!closed && !busy && !ask)editWatch(i);});
+                    cell.on('hover:long',function(){if(alive() && !busy && !ask)editWatch(i);});
                 });
                 grid.scrollTop(0);
                 L.Controller.collectionSet(root);
             }
             function step(x,y){
-                if(closed || busy)return;
+                if(!alive() || busy)return;
                 if(ask){if(x)askFocus(x>0?1:0);return;}
                 var count=page?page.items.length:g.items.length;
                 if(top){
@@ -2997,7 +3133,7 @@
             // A late full-card refresh can reactivate the page behind the
             // dialog. Restore ownership before Lampa handles the next key.
             function restoreControl(e){
-                if(closed || closeSeries!==close || !L.Controller.enabled || !root[0].getClientRects ||
+                if(!alive() || closeSeries!==close || !L.Controller.enabled || !root[0].getClientRects ||
                     !/^(8|13|27|37|38|39|40|461|10009)$/.test(e.keyCode) ||
                     !root[0].getClientRects().length || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target && e.target.tagName))return;
                 var name=L.Controller.enabled().name;
@@ -3007,10 +3143,12 @@
             }
             if(window.addEventListener)window.addEventListener('keydown',restoreControl,true);
             root.on('keydown',function(e){
-                if(e.key!=='Tab' || closed || ask || busy)return;
+                if(e.key!=='Tab' || !alive() || ask || busy)return;
                 e.preventDefault();e.stopPropagation();
                 var delta=e.shiftKey?-1:1, length=page?page.items.length:g.items.length;
-                if(top){
+                if(page && page.mode==='film'){
+                    top=false;index=(index+delta+length)%length;focus();
+                }else if(top){
                     if(tab+delta>=0 && tab+delta<tabs.children().length)step(delta,0);
                     else{top=false;index=delta>0?0:length-1;focus();}
                 }else if(index+delta>=0 && index+delta<length){
@@ -3020,6 +3158,7 @@
                 }
             });
             L.Controller.add('ln_seasons',{toggle:function(){
+                    if(!alive())return;
                     if(ask){L.Controller.collectionSet(ask.el);askFocus(0);}
                     else if(page){L.Controller.collectionSet(root);focus();}
                     else if(picker)pickMore(picker.task.hash);
@@ -3033,32 +3172,42 @@
             if(pendingPlay && !closed)offerOnline(g,g.items[index],pendingPlay,!!restart);
             if(!picker && !preselect && tv && !closed && g){
                 calendarView={key:key,paint:function(){
-                    if(closed || busy || ask || (page && page.mode==='more'))return;
-                    repaint(true,offline,false);
+                    if(!alive() || busy || ask || (page && page.mode==='more'))return;
+                    repaint(true,offline,true);
                 }};
                 requestCalendar(key,g.number,true);
             }
-            if(!picker && !closed)stopWatch=watchFiles(tasks,function(){
-                if(seq!==openingSeries || !document.body.contains(root[0]))close();
-                return !closed;
-            },repaint,key,function(){
+            if(!picker && !closed)stopWatch=watchFiles(tasks,alive,repaint,key,function(){
                 return !busy && !ask && (!page || /^(task|releases|film)$/.test(page.mode));
             },idle,readBudget);
         }
         if(picker){
             tasks=[picker.task];title=picker.title;
-            return render(0,0);
+            return render(0,0,null,null,[]);
         }
         if(!rows.length)return fail('Загрузка больше не найдена');
         next();
     }
     // Metadata can arrive well after the initial magnet request. Keep the
     // same selection alive, with at most one outstanding read per dialog.
-    function waitForFiles(h,selection,where,ready,failed){
+    function waitForFiles(h,selection,where,ready,failed,current){
         var started=Date.now(), request, timer, overlay, closed=false, controller='ln_metadata';
         pending=true;
+        var reason='За 2 минуты список файлов не получен. Проверьте связь с NAS.';
+        var deadline=setTimeout(expire,120000);
+        function expire(){
+            if(closed)return;
+            close();failed(reason);
+        }
+        function waiting(){
+            if(closed)return false;
+            if(!current())cancel(false);
+            else if(Date.now()-started>=120000)expire();
+            return !closed;
+        }
         function close(){
             closed=true;pending=false;
+            clearTimeout(deadline);
             if(timer)clearTimeout(timer);
             if(request && request.abort)request.abort();
             if(overlay){
@@ -3069,12 +3218,12 @@
         function cancel(restore){
             if(closed)return;
             close();
-            if(restore)back(where);
+            if(restore && current())back(where);
             cancelSelection(h,selection);
         }
         function status(message,timeout){
             var elapsed=Math.floor((Date.now()-started)/1000);
-            if(elapsed>=120){close();failed(timeout);return;}
+            reason=timeout;
             if(!overlay && L.Controller.add && L.Controller.collectionFocus && L.Component){
                 overlay=jq('<div class="ln-veil ln-card-veil ln-metadata"><div class="ln-ask" role="dialog" aria-modal="true" aria-label="Выбор файлов"><strong>Получаю список файлов</strong><p aria-live="polite"></p><small></small><div class="ln-choices"><div class="selector ln-hot" role="button">Отмена</div></div></div></div>').appendTo('body');
                 var button=overlay.find('.selector');
@@ -3094,9 +3243,9 @@
             timer=setTimeout(read,elapsed<10?1000:elapsed<30?2000:3000);
         }
         function read(){
-            if(closed)return;
+            if(!waiting())return;
             request=call('files',{hash:h,selection:selection},function(t){
-                if(closed)return;
+                if(!waiting())return;
                 request=null;
                 if(!t.pick){close();ready(t);return;}
                 if(problem(t)){close();failed(problem(t)+'. '+recovery(t));return;}
@@ -3111,7 +3260,7 @@
                 status('Жду список файлов от участников раздачи…',
                     'За 2 минуты список файлов не получен. Попробуйте раздачу с активными участниками.');
             },function(msg,transient){
-                if(closed)return;
+                if(!waiting())return;
                 request=null;
                 if(transient)return status('Нет связи с NAS. Повторяю запрос…',msg);
                 close();failed(msg);
@@ -3120,12 +3269,14 @@
         read();
     }
     function details(h,where,key,more,explicit,resumeId,restart,selection) {
+        var current=beginOpening();
         function abandon(){back(where);cancelSelection(h,selection);}
         function cancel(){if(more)return details(h,where,key);if(key && matches(key).length===1)back(where);else library(where,key);}
-        function fail(msg){abandon();note(msg);}
-        if(selection)return waitForFiles(h,selection,where,present,fail);
+        function fail(msg){if(current()){abandon();note(msg);}else cancelSelection(h,selection);}
+        if(selection)return waitForFiles(h,selection,where,present,fail,current);
         call('files',{hash:h},present,fail);
         function present(t){
+            if(!current())return cancelSelection(h,selection);
             if(selection && !t.pick){back(where);refresh();return;}
             if(t.pick && !selection){back(where);note('Откройте выбор заново из торрентов');return;}
             var label=t.name;
@@ -3150,7 +3301,7 @@
             }
             if(!t.pick && !more && retryLabel(t)){
                 rows.push({title:retryLabel(t),subtitle:statLine(t),onSelect:function(){
-                    resumeDownload(t,function(){back(where);refresh();},fail);
+                    resumeDownload(t,function(){if(current())back(where);refresh();},fail);
                 }});
             }
             if(!preview && !t.pick && !more && !problem(t) && t.files.some(function(f){return f.video && f.priority===0;})){
@@ -3210,12 +3361,18 @@
                         },subtitle:info+' · '+bytes(f.size),
                         onSelect:function(){
                             if(!f.url){details(h,where,key);return;}
-                            playSelection(item,playlist,where,t,playableFiles);
+                            if(!current())return;
+                            var q=continuousQueue(item,playlist,playableFiles);
+                            current=beginOpening();
+                            playSelection(item,q.items,where,t,q.files,null,false,current);
                         }});
                 }
             });
             if(resumeId!==undefined){
-                if(resumeItem)return playReady(resumeItem,playlist,where,t,playableFiles,null,restart);
+                if(resumeItem){
+                    var q=continuousQueue(resumeItem,playlist,playableFiles);
+                    return playReady(resumeItem,q.items,where,t,q.files,null,restart);
+                }
                 note('Файл недоступен. Выберите другую серию.');
             }
             if(!t.pick && !more && playlist.length)rows.push({title:'История просмотра на NAS',
@@ -3249,14 +3406,19 @@
     function add(el,m,pick,where) {
         back(where);
         if(pending){note('Подождите завершения запроса');return;}
-        var link=torrentLink(el), url=link.url;
+        var link=torrentLink(el), url=link.url, current=beginOpening();
         var data={key:movieKey(m),pick:pick};
         remember(m,data.key);
         pending=true;
-        function fail(msg){pending=false;note(msg);}
+        function fail(msg){pending=false;if(current())note(msg);}
         function send(){
             call('add',data,function(t){
                 pending=false;
+                if(!current()){
+                    if(t.pick)cancelSelection(t.hash,t.selection);
+                    else refresh();
+                    return;
+                }
                 if(!t.pick && !(pick && t.existing))note(t.existing?'Раздача уже в «Скачанных»':'Добавлено в «Скачанные»');
                 if(!t.pick)refresh(function(){invalidate();});
                 if(t.pick || t.existing)details(t.hash,where,data.key,pick && t.existing && !t.pick,false,undefined,false,t.selection);

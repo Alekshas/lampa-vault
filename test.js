@@ -2,8 +2,9 @@ const assert=require('node:assert/strict'), vm=require('vm'), fs=require('fs');
 let hooks={},sidebar,select,requests=[],play,chosen=false,fixture;
 const hash='ab'.repeat(20);
 const jq=()=>({each(){}});
+const activeCard={movie:{id:123,name:'Test'}};
 const L={Menu:{addButton(i,t,f){sidebar=f}},Listener:{follow(n,f){hooks[n]=f}},
-    Activity:{active:()=>({movie:{id:123,name:'Test'}})},Controller:{enabled:()=>({name:'content'}),toggle(){}},
+    Activity:{active:()=>activeCard},Controller:{enabled:()=>({name:'content'}),toggle(){}},
     Noty:{show(){}},Select:{show(o){select=o}},Player:{play(d){play=d},playlist(){}}};
 class X {
   open(m,p){this.url=p}
@@ -24,7 +25,7 @@ class X {
     this.onload();
   }
 }
-vm.runInNewContext(fs.readFileSync('plugin.js','utf8'),{window:{Lampa:L,jQuery:jq,appready:true},document:{addEventListener(){}},location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,setInterval(){}});
+vm.runInNewContext(fs.readFileSync('plugin.js','utf8'),{window:{Lampa:L,jQuery:jq,appready:true},document:{addEventListener(){}},location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,setInterval(){},setTimeout,clearTimeout});
 const e={type:'onlong',element:{MagnetUri:'magnet:?xt=urn:btih:'+hash},menu:[{title:'Оригинал'}]};
 hooks.torrent(e);assert.equal(e.menu.length,3);e.menu[1].onSelect();
 assert.equal(requests[1][1].key,'ln-tv-123');
@@ -72,6 +73,7 @@ function mockElements(created){
         empty(){this.items=[];return this}
         attr(k,v){if(v===undefined)return this.store[k];this.store[k]=v;return this}
         data(k,v){return this.attr(k,v)}
+        removeAttr(k){delete this.store[k];return this}
         css(){return this} toggle(){return this} toggleClass(){return this}
         removeClass(){return this} addClass(){return this} scrollTop(){return this} each(){return this}
         text(v){if(v===undefined)return this.value;this.value=v;return this}
@@ -152,7 +154,7 @@ function mockElements(created){
     assert.equal(btn(0).text(),'Отмена');assert.equal(btn(1).text(),'Удалить всё');
     assert.equal(box.find('.ln-choices').items.length,2);
     assert.equal(box.find('p').text(),'<Demo>');
-    assert.match(box.find('small').text(),/3 раздачи · 3 файла.*Удаление необратимо/);
+    assert.match(box.find('small').text(),/3 раздачи · 3 файла · Загружено ≈ .*Удаление необратимо/);
     const stale=btn(1);
     controls[name].right();assert.equal(focus,btn(1));
     controls[name].back();stale.handlers['hover:enter']();
@@ -202,13 +204,14 @@ vm.runInNewContext(f.replace('    boot();','    boot();testApi({readBudget,relea
 const draft={hash,key:'ln-movie-1',pick:true,name:'Test',progress:0,state:'stoppedDL'};
 const series={hash,key:'ln-tv-123',pick:false,progress:.4,ready:3,total:11,state:'downloading'};
 const movie={hash,key:'ln-movie-2',pick:false,progress:1,ready:1,total:1,files:[{video:true,url:'ok',progress:1,priority:1}]};
-testApi.setCache([draft,series,movie]);
-assert.equal(testApi.downloads().length,2);
+const visible=testApi.downloads([draft,series,movie]);
+assert.equal(visible.length,2);
+testApi.setCache(visible);
 assert.equal(testApi.shortStatus([series]),'Загрузка · 40%');
 assert.equal(testApi.shortStatus([{...series,state:'pausedDL'}]),'Пауза · 40%');
 assert.equal(testApi.shortStatus([{...series,state:'error'}]),'Ошибка загрузки');
-assert.equal(testApi.shortStatus([movie,draft]),'');
-assert.equal(testApi.shortStatus([draft]),'');
+assert.equal(testApi.shortStatus(testApi.downloads([movie,draft])),'');
+assert.equal(testApi.shortStatus(testApi.downloads([draft])),'');
 assert.equal(testApi.shortStatus([movie]),'');
 {
     const stuck={...series,state:'queuedUP',selectionStuck:true,speed:0,left:5};
@@ -273,10 +276,11 @@ assert.equal(startEpisode('Серия 11'),10);
 fixture.files=[{...episodes[0],name:'0.ass',video:false,url:''},...episodes.map(e=>({
   ...e,name:'Season 3/'+e.name,priority:e.id===12?0:1,url:e.id===14?'':e.url
 }))];
-assert.equal(startEpisode('Сезон 3 · Серия 10'),7);
+assert.equal(startEpisode('Сезон 3 · Серия 10'),5);
 assert.equal(launch.season,3);
-assert.deepEqual(queue.map(e=>e.episode),[1,3,5,6,7,8,9,10,11]);
-assert.equal(queue[8].episode,11);
+assert.deepEqual(queue.map(e=>e.episode),[5,6,7,8,9,10,11]);
+assert.equal(startEpisode('Сезон 3 · Серия 3'),0);
+assert.deepEqual(queue.map(e=>e.episode),[3]);
 fixture={...movie,name:'Movie',files:[{...movie.files[0],name:'Movie.mkv',url:'/movie'}]};
 launch=queue=null;
 testApi.details(hash,'content',movie.key,false,true);
@@ -595,8 +599,8 @@ for(const rows of [[movie,movie],[{...movie,moreVideos:true}],[{...movie,state:'
     assert.equal(actions(movie.key,rows).film,undefined);
 }
 assert.equal(actions(movie.key,[{...movie,watch:{resume:{label:'07:05'}}}]).title,'Продолжить');
-assert.equal(actions(draft.key,[draft]).disk,undefined);
-assert.equal(actions(movie.key,[movie,draft]).film,hash);
+assert.equal(actions(draft.key,testApi.downloads([draft])).disk,undefined);
+assert.equal(actions(movie.key,testApi.downloads([movie,draft])).film,hash);
 assert.equal(actions(series.key,[]).disk,undefined);
 assert.equal(actions(series.key,[]).title,undefined);
 assert.doesNotMatch(f,/ln-source|lnSources/);
@@ -746,8 +750,11 @@ const S4=seasons[2];
 assert.equal(S4.items[0].variants.length,2);
 assert.equal(S4.items[0].best.t,two);
 const q4=testApi.seasonQueue(S4,S4.items[1].best,'Шоу');
-assert.deepEqual(Array.from(q4.items,e=>e.episode),[1,2,3,10]);
-assert.deepEqual(Array.from(q4.tasks,t=>t.hash[0]),['d','d','c','c']);
+assert.deepEqual(Array.from(q4.items,e=>e.episode),[1,2,3]);
+assert.deepEqual(Array.from(q4.tasks,t=>t.hash[0]),['d','d','c']);
+const laterBlock=testApi.seasonQueue(S4,S4.items[3].best,'Шоу');
+assert.deepEqual(Array.from(laterBlock.items,e=>e.episode),[10]);
+assert.equal(laterBlock.selected,laterBlock.items[0]);
 fixture=pack;
 local={};
 testApi.playReady(q4.selected,q4.items,'content',two,q4.files,q4.tasks);
@@ -814,13 +821,16 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     const first=part('e',['S01E01.mkv','S01E02.mkv']);
     const ready=part('f',['S02E01.mkv']);
     first.files[0].progress=.42;first.files[0].url='';
-    const tasks=[first,ready];let rows=tasks.slice();
+    const tasks=structuredClone([first,ready]);let rows=[first,ready];
     function tick(ms){assert.equal(timer.ms,ms);let cb=timer.cb;timer=null;cb();assert.equal(pending.d.hash, first.hash)}
     function reply(progress,url){let cb=pending.ok;pending=null;cb({...first,files:[{...first.files[0],progress,url},first.files[1]]})}
     const stop=watch(tasks,()=>!stopped,(changed,failed)=>changes.push([changed,failed]),tv,()=>true);
     tick(1000);assert.equal(timer,null);
     let late=pending.ok;doc.hidden=true;hiddenHandler();assert.equal(pending,null);late(first);assert.equal(changes.length,0);
     doc.hidden=false;hiddenHandler();reply(.79,'');assert.equal(tasks[0].files[0].progress,.79);
+    const link=tasks[0].files[0];
+    tick(1000);reply(.79,'');assert.deepEqual(changes.at(-1),[false,false]);
+    assert.equal(tasks[0].files[0],link);
     tick(1000);let fail=pending.fail;pending=null;fail();
     assert.deepEqual(changes.at(-1),[false,true]);
     tick(15000);reply(1,'');assert.equal(testApi.seasonGroups(tasks)[0].ready,1);
@@ -828,6 +838,8 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     assert.equal(group.ready,2);assert.equal(timer.ms,1000);
     function poll(){const cb=timer.cb;timer=null;cb();}
     poll();assert.equal(pending,null);assert.equal(changes.at(-1)[0],false);
+    rows=[{...first,speed:14},ready];poll();assert.equal(pending,null);
+    assert.equal(tasks[0].speed,14);assert.deepEqual(changes.at(-1),[true,false]);
     rows=[first];poll();assert.equal(tasks.length,1);assert.equal(changes.at(-1)[0],true);
     rows.push(ready);poll();assert.equal(pending.d.hash,ready.hash);
     const addReady=pending.ok;pending=null;addReady(ready);assert.equal(tasks.length,2);
@@ -858,16 +870,18 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     const sample=[a,b,cinema].map(x=>({...x,progress:1,size:900,state:'stalledUP'}));
     const discarded=[];
     let delayedFiles,holdFiles=false,onlineRequests=[],onlineSave;
+    let instance='first',deadline,aborted=0,smbRequest,allowSmb=false,now=Date.now();
     class Req{
-        abort(){}
+        abort(){aborted++}
         open(method,url){this.url=url}setRequestHeader(){}
         send(raw){
             let d=JSON.parse(raw), data=sample.find(t=>t.hash===d.hash);
+            if(this.url.endsWith('/files') && data)data={...data,instance};
             if(this.url.endsWith('/files') && holdFiles){
                 delayedFiles=()=>{this.status=200;this.responseText=JSON.stringify(data);this.onload();};
                 return;
             }
-            if(this.url.endsWith('/list'))data={items:sample};
+            if(this.url.endsWith('/list'))data={items:sample,instance};
             if(this.url.endsWith('/online')){
                 onlineRequests.push(d);
                 data=data.files[d.id].url?{ready:true}:{link:'magnet:?xt=urn:btih:'+d.hash,proof:'test-proof',history:data.history};
@@ -876,7 +890,10 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
                 onlineSave=d;
                 data=data.history[d.id]={rev:171,time:d.time,percent:d.percent,duration:d.duration};
             }
-            if(this.url.endsWith('/zidoo'))assert.fail('Streaming must not open SMB');
+            if(this.url.endsWith('/zidoo')){
+                assert.ok(allowSmb,'Streaming must not open SMB');
+                smbRequest=d;data={ok:true};
+            }
             if(this.url.endsWith('/discard')){discarded.push(d);data={ok:true};}
             if(this.url.endsWith('/playback'))data={ok:true};
             if(this.url.endsWith('/review')){
@@ -898,16 +915,28 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
         }
     }
     const prefs={};
+    let active={component:'full'};
     const l={Noty:{show(){}},Menu:{addButton(){}},Listener:{follow(){}},Storage:{get:k=>seasonCache[k],set:(k,v)=>seasonCache[k]=v},
-        Select:{show(){menuCount++}},Activity:{active:()=>({component:'full'})},
+        Select:{show(){menuCount++}},Activity:{active:()=>active},
         Controller:{add:(id,ctl)=>controller=ctl,toggle:id=>{if(id==='ln_seasons')controller.toggle()},
             collectionSet(){},collectionFocus(el){focus=el;el.handlers['hover:focus']?.()}}};
     win={Lampa:l,jQuery:html=>new El(html),appready:true,localStorage:{getItem:k=>prefs[k],setItem:(k,v)=>prefs[k]=v},
         addEventListener:(e,fn)=>{if(e==='resize')resize=fn},removeEventListener:(e,fn)=>{if(e==='resize'&&fn===resize)resize=null}};
-    vm.runInNewContext(f.replace('    boot();','    boot();expose(openSeasons,details);L.reload=function(){refresh()};'),{window:win,document:{body:{contains:()=>true},documentElement:{style:{setProperty:(name,color)=>accent[name]=color}},addEventListener(){},removeEventListener(){}},location:{},XMLHttpRequest:Req,setInterval(){},setTimeout(fn){timer=fn;return 1},clearTimeout(){timer=null},expose:(fn,d)=>{open=fn;openDetails=d}});
+    function runView(f){
+    vm.runInNewContext(f.replace('    boot();','    boot();expose(openSeasons,details);L.reload=function(){refresh()};'),{window:win,document:{body:{contains:()=>true},documentElement:{style:{setProperty:(name,color)=>accent[name]=color}},addEventListener(){},removeEventListener(){}},location:{protocol:'http:',host:'nas.test'},XMLHttpRequest:Req,setInterval(){},
+        Date:class extends Date{static now(){return now}},
+        setTimeout(fn,ms){if(ms===120000){deadline=fn;return 2}timer=fn;return 1},
+        clearTimeout(id){if(id===2)deadline=null;else timer=null},expose:(fn,d)=>{open=fn;openDetails=d}});
+    }
+    runView(f);
     const grid=()=>root.find('.ln-tiles'), mode=()=>grid().attr('data-mode'), press=()=>focus.handlers['hover:enter']();
     const tile=()=>focus.find('b').text();
     assert.equal(accent['--ln-resume-accent'],'#f0c5ef');
+    holdFiles=true;
+    openDetails(cinema.hash,'content',cinema.key,false,true);
+    active={component:'full'};delayedFiles();assert.equal(root,undefined);assert.equal(menuCount,0);
+    open(tv,'content');active={component:'full'};delayedFiles();assert.equal(root,undefined);
+    holdFiles=false;
     open(tv,'content');
     assert.equal(tile(),'Серия 1');controller.up();controller.right();
     assert.match(focus.text(),/Сезон 3/);assert.equal(grid().items.length,2);
@@ -927,7 +956,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     controller.back();delete seasonCache['ln2_grid_ru_'+tv];
     controller.right();assert.equal(tile(),'Удалить раздачу');press();
     assert.equal(reviewHash,b.hash);assert.equal(focus.text(),'Отмена');
-    assert.match(askBox.find('small').text(),/Сезон 3.*Файлов в раздаче: 2/);
+    assert.match(askBox.find('small').text(),/Сезон 3.*Файлов в раздаче: 2 · Загружено ≈ /);
     controller.right();assert.equal(focus.text(),'Удалить файлы');controller.up();assert.equal(focus.text(),'Удалить файлы');
     controller.back();assert.ok(askBox.removed);assert.equal(tile(),'Удалить раздачу');
     press();assert.equal(focus.text(),'Отмена');press();assert.equal(mode(),'task');
@@ -940,6 +969,9 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     const film=sample[2], file=film.files[0];film.progress=.08;file.progress=.098;file.url='';
     open(cinema.key,'content',null,null,true);assert.equal(mode(),'film');
     assert.equal(root.attr('data-view'),'film');
+    const tab=shiftKey=>root.handlers.keydown({key:'Tab',shiftKey,preventDefault(){},stopPropagation(){}});
+    tab(true);assert.equal(tile(),'Удалить раздачу');
+    tab(false);assert.equal(tile(),'Загрузка · 9%');
     controller.up();assert.equal(tile(),'Загрузка · 9%');
     assert.equal(tile(),'Загрузка · 9%');assert.equal(grid().items.length,2);
     assert.equal(root.find('.ln-foot').text(),'Film.mkv');
@@ -1121,6 +1153,11 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     pendingTask.state='stoppedDL';delayedFiles();holdFiles=false;
     assert.equal(root,cancelledRoot);
     assert.equal(discarded.length,4);
+    assert.equal(deadline,null);
+    const before=aborted;
+    holdFiles=true;draftPicker();assert.ok(deadline);
+    deadline();assert.equal(deadline,null);assert.equal(aborted,before+1);
+    delayedFiles();holdFiles=false;assert.equal(discarded.length,5);assert.equal(root,cancelledRoot);
     console.log('Metadata: queue, delayed list beyond six reads, Back, late callback and no duplicate discard OK');
     console.log('Initial and additional selection: explicit action, cancel, discard, retry and exact IDs OK');
     console.log('Inline grid: arrow-only tabs, releases, review, cancel, theme, history and movies OK');
@@ -1134,6 +1171,27 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     s1.history[5]={time:1020,duration:1440,percent:71,rev:30};
     l.reload();
     const oldResume={hash:s1.hash,id:5,rev:30};
+    open(tv,'content');assert.equal(tile(),'Серия 6');
+    const originalCell=focus, originalList=s1.files;
+    s1.history[5].time=1040;s1.historyRev=31;
+    timer();assert.equal(focus,originalCell);assert.equal(focus.find('small').text(),'17:20');
+    const rotate=()=>{
+        instance+='x';
+        s1.files=originalList.map(f=>({...f,url:'/'+instance+'/'+f.id}));
+    };
+    rotate();timer();assert.equal(focus,originalCell);
+    rotate();press();
+    assert.equal(started.episode,6);assert.equal(started.url,'http://nas.test/'+instance+'/5');
+    assert.ok(started.playlist.every(e=>e.url.includes('/'+instance+'/')));
+    started=null;
+    s1.zidoo=true;allowSmb=true;
+    open(tv,'content',null,oldResume);rotate();press();
+    assert.deepEqual(smbRequest,{url:'/'+instance+'/5'});assert.equal(started,null);
+    allowSmb=false;s1.zidoo=false;
+    open(tv,'content',null,oldResume);rotate();holdFiles=true;press();
+    active={component:'full'};delayedFiles();holdFiles=false;assert.equal(started,null);
+    s1.files=originalList;
+    console.log('Server rotation, remote history, SMB, pending launch and Activity ownership OK');
     s3.history[7]={time:480,duration:1440,percent:33,rev:31};
     open(tv,'content',oldResume);
     assert.equal(started.season,3);assert.equal(started.episode,8);
@@ -1175,8 +1233,8 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     started=null;
     // A season can span releases. The calendar must not enter the playback queue.
     let pendingDates, queries=0, search;
-    l.Api={seasons(movie,ns,done){queries++;assert.equal(movie.id,220542);assert.equal(ns[0],3);pendingDates=done;}};
-    l.Activity.active=()=>({component:'full',movie:{id:220542,name:'Монолог фармацевта',original_name:'Kusuriya'}});
+    l.Api={img:path=>'https://images.test'+path,seasons(movie,ns,done){queries++;assert.equal(movie.id,220542);assert.equal(ns[0],3);pendingDates=done;}};
+    active={component:'full',movie:{id:220542,name:'Монолог фармацевта',original_name:'Kusuriya'}};
     l.Activity.push=x=>search=x;
     sample.splice(0,sample.length,s3);
     s3.tracks=s3.files.map(f=>({...f,ready:true}));s3.ready=11;
@@ -1185,7 +1243,18 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     open(tv,'content');
     assert.equal(tile(),'Серия 9');assert.equal(queries,1);assert.equal(grid().items.length,11);
     const episodes=Array.from({length:13},(_,i)=>({episode_number:i+1,season_number:3,air_date:i===12?'2099-12-29':'2020-12-20'}));
-    pendingDates({3:{season_number:3,episodes,episode_count:20}});
+    episodes[8].still_path='/one.jpg';
+    const replyDates=()=>pendingDates({3:{season_number:3,episodes,episode_count:20}});
+    replyDates();
+    const still=focus.find('img'), onLoad=still.handlers.load;
+    assert.equal(still.attr('src'),'https://images.test/one.jpg');
+    Object.assign(still[0],{complete:true,naturalWidth:60});
+    onLoad.call(still[0]);assert.equal(still[0].style.opacity,1);
+    now+=7*3600000;episodes[8].still_path='/two.jpg';l.reload();replyDates();
+    assert.equal(still.handlers.load,onLoad);assert.equal(still[0].style.opacity,0);
+    assert.equal(still.attr('src'),'https://images.test/two.jpg');
+    now+=7*3600000;delete episodes[8].still_path;l.reload();replyDates();
+    assert.equal(still.attr('src'),undefined);assert.equal(still[0].style.opacity,0);
     assert.equal(tile(),'Серия 9');assert.equal(grid().items.length,20);
     assert.match(root.find('.ln-header span').text(),/^На NAS 11 из 20 серий/);
     assert.equal(grid().items[11].find('small').text(),'Найти раздачу');
@@ -1198,8 +1267,15 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     assert.equal(search.search,'Монолог фармацевта');assert.ok(root.removed);
     open(tv,'content');press();
     assert.equal(started.episode,9);assert.equal(started.playlist.length,11);
-    assert.equal(queries,1);
+    assert.equal(queries,3);
     console.log('Calendar: 11 local, 12 released, 13 dated, 20 planned, remote search, delayed reply, focus and playlist OK');
+    sample.splice(0,sample.length,{...film,files:[],state:'metaDL'});
+    win.__lampaNAS2=win.__lampaVault=false;l.Component=null;
+    runView(f.replace('/*NAS_V2_CONFIG*/null',JSON.stringify({preview:true,server:'http://nas.test',origins:['http://nas.test']})));
+    open(cinema.key,'content');assert.equal(tile(),'Назад');assert.equal(mode(),'task');
+    sample[0]=film;timer();assert.equal(mode(),'film');assert.equal(tile(),'▶ Смотреть');
+    tab(true);assert.equal(tile(),'▶ Смотреть');controller.back();assert.ok(root.removed);
+    console.log('Preview: empty film list, back, automatic recovery and compact Tab focus OK');
 }
 
 // Delayed metadata, duplicates and gaps in the middle must not produce phantom news.
@@ -1286,7 +1362,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
 {
   let event, trace=[], wire, error, badge='',notice;
   const ui={...L,Component:null,Menu:{addButton(){}},Listener:{follow(k,f){if(k==='torrent')event=f}},
-      Noty:{show(v){notice=v}},Activity:{active:()=>({movie:{id:123,name:'Test'}})}};
+      Noty:{show(v){notice=v}},Activity:{active:()=>activeCard}};
   class Http{
     open(m,url){this.url=url;this.m=m}
     setRequestHeader(){}
