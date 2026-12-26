@@ -80,7 +80,7 @@ def check_stack():
     assert any(v['source']=='lampa_history_v2' and v['target']=='/state' for v in restore['volumes'])
     subprocess.run([sys.executable,'-B','-c',"""
 import start,backend as b
-assert not b.PREVIEW and not b.SOURCE and b.PASSWORD=='example'
+assert not b.PREVIEW and b.PASSWORD=='example'
 assert b.WEB_HOST=='192.168.10.20:9121'
 assert b.ORIGINS=={'http://192.168.10.20:9118','http://192.168.10.20:9121'}
 conf=start.nginx_config()

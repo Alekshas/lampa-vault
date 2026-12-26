@@ -35,7 +35,7 @@ def main():
         def watch(stamp):
             return dict(key='time:900', at=stamp, value=dict(time=100-stamp, duration=100, percent=100-stamp))
 
-        with patch.multiple(b, PREVIEW=False, SOURCE='', WEB_HOST=host, LAMPA_ORIGIN=url,
+        with patch.multiple(b, PREVIEW=False, WEB_HOST=host, LAMPA_ORIGIN=url,
                             ORIGINS={url, client}, SYNC_ORIGIN=client, DB=db):
             b.init_history()
             with closing(sqlite3.connect(db)) as conn, conn:

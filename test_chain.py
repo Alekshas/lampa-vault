@@ -18,12 +18,12 @@ def main():
         return base+'/'+key+'/'+file(i)
     def point(i,ms):
         return dict(status=200,video=dict(path=path(i),status=1,currentPosition=ms,duration=1440000))
-    def catalog(route,h=None):
-        task=dict(key='ln-tv-123',name='Demo',hash=key,pick=False,size=144,progress=1,state='uploading',speed=0,history={})
-        if route=='list':
-            return dict(items=[task],free=9000)
-        assert route=='files' and h==key
-        return dict(task,files=[dict(id=i,priority=1,progress=1,name=file(i),size=6,video=True) for i in reversed(range(24))])
+    def catalog(route):
+        if route.startswith('info?'):
+            return [dict(name='Demo',hash=key,size=144,progress=1,state='uploading',dlspeed=0,
+                         tags=b.TAG+',ln-tv-123',category=b.CAT,save_path=str(root/key))]
+        assert route=='files?hash='+key
+        return [dict(index=i,priority=1,progress=1,name=file(i),size=6) for i in reversed(range(24))]
     commands=[]
     status=point(5,0)
     def zidoo(host,route):
@@ -62,10 +62,10 @@ def main():
         (root/key).mkdir()
         for i in range(24):
             (root/key/file(i)).write_bytes(b'123456')
-        with patch.multiple(b,PREVIEW=True,SOURCE='fixture',ROOT=root,DB=root/'v2.sqlite3',
+        with patch.multiple(b,PREVIEW=True,ROOT=root,DB=root/'v2.sqlite3',
                 WEB_HOST=host,LAMPA_ORIGIN='http://'+host,ORIGINS={client,'http://'+host},
                 ZIDOO_HOST='10.0.0.5',ZIDOO_SMB_ROOT=base,ZIDOO_STATE='idle',zidoo_request=zidoo,
-                ACTIVE_TRACKER=tracker,preview_read=catalog):
+                ACTIVE_TRACKER=tracker,q=catalog):
             b.init_history()
             threading.Thread(target=http.serve_forever,args=(.01,),daemon=True).start()
             try:

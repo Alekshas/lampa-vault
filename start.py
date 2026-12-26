@@ -62,8 +62,8 @@ def main():
     subprocess.run(nginx+['-t'],check=True)
     if '--check' in sys.argv:
         return 0
-    if os.getenv('REQUIRE_HISTORY')=='1':
-        from backend import DB
+    from backend import DB, REQUIRE_HISTORY
+    if REQUIRE_HISTORY:
         preserve_history(DB)
     children=[]
     def stop(*_):

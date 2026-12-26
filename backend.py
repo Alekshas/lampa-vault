@@ -20,6 +20,7 @@ CLIENT_HEADER = 'X-Lampa-Vault'
 LEGACY_HEADER = 'X-Lampa-NAS'
 PICK = 'lampa-choose'
 KEY = secrets.token_bytes(32)
+INSTANCE = secrets.token_hex(12)  # Public process ID, independent of playback signatures.
 LOCK = threading.Lock()
 USER = os.getenv('QBT_USER') or 'admin'
 # Portainer 2.37 writes name=value directly to stack.env. A leading literal
@@ -32,16 +33,20 @@ WEB_HOST = os.getenv('NAS_HOST','localhost:9121')
 LAMPA_ORIGIN = 'http://' + WEB_HOST
 VERSION = Path(__file__).with_name('VERSION').read_text().strip()
 PLUGIN_FILE = Path(__file__).with_name('plugin.js')
-PREVIEW = os.getenv('PREVIEW','1') == '1'
-SOURCE = os.getenv('PREVIEW_SOURCE','').strip() if PREVIEW else ''
+
+def binary_setting(name, default):
+    value = os.getenv(name, default)
+    if value not in ('0','1'):
+        raise ValueError(name + (' (NAS_PREVIEW)' if name=='PREVIEW' else '') + ' must be exactly 0 or 1')
+    return value == '1'
+
+PREVIEW = binary_setting('PREVIEW','1')
+REQUIRE_HISTORY = binary_setting('REQUIRE_HISTORY','0')
 ORIGINS = {LAMPA_ORIGIN} | {s.strip() for s in os.getenv('EXTRA_ORIGINS','').split(',') if s.strip()}
 for allowed in ORIGINS:
     if (not re.fullmatch(r'https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?',allowed)
             or not urlsplit(allowed).hostname or urlsplit(allowed).port == 0):
         raise ValueError('Invalid NAS_HOST or EXTRA_ORIGINS')
-if SOURCE and (not re.fullmatch(r'[A-Za-z0-9.-]+:[0-9]{1,5}', SOURCE)
-               or SOURCE == WEB_HOST or 'http://'+SOURCE in ORIGINS):
-    raise ValueError('Keep the legacy Lampa origin separate')
 SYNC_ORIGIN = '' if PREVIEW else os.getenv('LAMPA_SYNC_ORIGIN','').strip()
 if SYNC_ORIGIN and SYNC_ORIGIN not in ORIGINS:
     raise ValueError('LAMPA_SYNC_ORIGIN must be an allowed Lampa origin')
@@ -84,7 +89,13 @@ MEDIA = {'.mp4': 'video/mp4', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvid
          '.m2ts': 'video/mp2t', '.mov': 'video/quicktime', '.mpg': 'video/mpeg',
          '.mpeg': 'video/mpeg', '.wmv': 'video/x-ms-wmv'}
 class Issue(Exception):
-    pass
+    status = 400
+
+class Conflict(Issue):
+    status = 409
+
+class Unavailable(Issue):
+    status = 503
 
 def check(ok, msg='Некорректный запрос'):
     if not ok:
@@ -124,22 +135,34 @@ class Client:
             return r.read().decode()
 
     def call(self, route, fields=None, blob=None):
+        try:
+            return self._call(route, fields, blob)
+        except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError) as exc:
+            raise Unavailable('qBittorrent временно недоступен. Повторите позже.') from exc
+
+    def _call(self, route, fields, blob):
         login_error = 'Проверьте логин, пароль и разрешённые имена WebUI qBittorrent'
         if not self.auth:
-            check(PASSWORD, 'Укажите QBT_PASSWORD в переменных стека Portainer')
-            check(time.monotonic() >= self.retry, login_error)
+            if not PASSWORD:
+                raise Unavailable('Укажите QBT_PASSWORD в переменных стека Portainer')
+            if time.monotonic() < self.retry:
+                raise Unavailable(login_error if self.retry==float('inf') else
+                                  'Сессия WebUI недоступна. Повторите через минуту.')
             self.retry = time.monotonic() + 60
+            logged_in = False
             try:
                 reply = self.request('auth/login', dict(username=USER, password=PASSWORD))
                 if reply.strip() != 'Ok.':
                     self.retry = float('inf')
-                    raise Issue(login_error)
+                    raise Unavailable(login_error)
+                logged_in = True
                 version = self.request('app/version').strip().lstrip('v')
             except urllib.error.HTTPError as ex:
                 print('qBittorrent login failed HTTP', ex.code)
-                if ex.code in (401,403):
+                if not logged_in and ex.code in (401,403):
                     self.retry = float('inf')
-                raise Issue(login_error)
+                    raise Unavailable(login_error)
+                raise Unavailable('Не удалось подключиться к qBittorrent. Повторите позже.')
             check(version.split('.')[0] == '5',
                   'Эта версия плагина рассчитана на qBittorrent 5.x')
             self.auth = True
@@ -149,8 +172,9 @@ class Client:
         except urllib.error.HTTPError as ex:
             if ex.code in (401, 403):
                 self.auth = False
-                raise Issue('Сессия WebUI истекла или доступ ограничен. Повторите через минуту.')
-            raise Issue('qBittorrent · ' + route.split('?')[0] + ' · HTTP ' + str(ex.code))
+                raise Unavailable('Сессия WebUI истекла или доступ ограничен. Повторите через минуту.')
+            error = Unavailable if ex.code >= 500 or ex.code in (408,429) else Issue
+            raise error('qBittorrent · ' + route.split('?')[0] + ' · HTTP ' + str(ex.code))
         if fields is None:
             return json.loads(result)
         check(result.strip() != 'Fails.', 'qBittorrent отклонил раздачу')
@@ -264,10 +288,6 @@ def owned(row):
 
 def get(h):
     check(isinstance(h,str) and HASH.fullmatch(h))
-    if SOURCE:
-        row=preview_read('files',h)
-        return dict(row, tags=','.join([TAG,row['key'],PICK if row['pick'] else '']),
-                    dlspeed=row['speed'],category=CAT,save_path=str(ROOT/h))
     rows = q('info?hashes=' + h)
     if not rows:
         return None
@@ -350,11 +370,34 @@ def failure(t):
         return 'access'
     return 'full' if disk_free()==0 else 'unknown'
 
+STOPPED = {'stoppedDL','pausedDL','stoppedUP','pausedUP'}
+DRAFT_WARNING = 'Проверьте раздачу в qBittorrent'
+pending_starts = {}
+
+def mixed_selection(t):
+    # Older clients could start a transfer before removing the draft tag.
+    return PICK in flags(t) and (t['progress']>0 or t.get('completed',0)>0 or
+            t['state'] in SEEDING | {'downloading','forcedDL','stalledDL','stoppedUP','pausedUP'} or
+            (t['state']=='queuedDL' and t['size']>0))
+
+def visible(t):
+    return PICK not in flags(t) or mixed_selection(t)
+
 def snapshot(t):
     tags = flags(t)
-    return dict(failure=failure(t), hash=t['hash'], name=t['name'], state=t['state'], progress=t['progress'],
+    row = dict(failure=failure(t), hash=t['hash'], name=t['name'], state=t['state'], progress=t['progress'],
                 size=t['size'], left=remaining(t), speed=t['dlspeed'], pick=PICK in tags,
                 key=next((x for x in tags if re.fullmatch('ln-(movie|tv)-[0-9]+', x)), KNOWN_CARDS.get(t['hash'],'')))
+
+    if mixed_selection(t):
+        row.update(pick=False, failure='draft', recoveryRequired=True)
+    pending = pending_starts.get(t['hash'])
+    if pending:
+        if PICK not in tags and t['state'] in STOPPED and pending[0]==t.get('added_on'):
+            row['startPending'] = True
+        else:
+            pending_starts.pop(t['hash'],None)
+    return row
 
 # The picker needs qBittorrent metadata, but the task is not a library entry
 # until the selection is confirmed. Bind cancellation to this opening only.
@@ -382,6 +425,7 @@ def add(d):
     t = get(h)
     if t:
         if PICK in flags(t):
+            check(not mixed_selection(t), DRAFT_WARNING)
             check(not d.get('key') or snapshot(t)['key']==d['key'], 'Раздача открыта в другой карточке')
             return begin_selection(t, True)
         return dict(hash=h, existing=True, pick=False)
@@ -407,16 +451,26 @@ def add(d):
     raise Issue('Добавление пока не подтверждено. Проверьте раздел «Скачанные».')
 
 def files(h):
-    if SOURCE:
-        return [dict(f,index=f['id']) for f in preview_read('files',h)['files']]
     return q('files?hash=' + h)
+
+def bytes_needed(manifest, wanted):
+    return sum(max(1,round(f['size']*(1-f['progress']))) for f in manifest
+               if f['index'] in wanted and f['size']>0 and f['progress']<1)
 
 def check_space(t, needed):
     free = disk_free()
     check(free is not None, 'Не удалось прочитать папку загрузок на NAS.')
     others = [dict(snapshot(row),**selection_totals(row)) for row in q('info?category=lampa')
-              if owned(row) and PICK not in flags(row) and row['hash']!=t['hash']]
-    check(needed <= free-pending_bytes(others), 'Недостаточно места для выбранных файлов. Освободите место на NAS.')
+              if owned(row) and visible(row) and row['hash']!=t['hash']]
+    deficit = needed + pending_bytes(others) - free
+    if deficit > 0:
+        if deficit >= 1024**3:
+            amount = f'{(deficit*10+1024**3-1)//1024**3/10:.1f} ГБ'.replace('.',',')
+        elif deficit >= 1024**2:
+            amount = f'{(deficit+1024**2-1)//1024**2} МБ'
+        else:
+            amount = f'{deficit} Б'
+        raise Issue('Недостаточно места для выбранных файлов. Освободите ещё ' + amount + ' на NAS.')
 
 def verify_download(h, original, wanted, recover):
     # qBittorrent publishes priorities before switching from upload to download.
@@ -426,10 +480,7 @@ def verify_download(h, original, wanted, recover):
             t = get(h)
             check(t and t.get('added_on')==original.get('added_on'),
                   'Раздача изменилась. Откройте список заново.')
-            if PICK in flags(t):
-                check(PICK in flags(original) and n<4, 'Выбор пока не подтверждён qBittorrent')
-                time.sleep(.2)
-                continue
+            check(PICK not in flags(t), DRAFT_WARNING)
             if t['state'] not in SEEDING and not t['state'].startswith(('stopped','paused')):
                 break
             if n<4:
@@ -466,6 +517,24 @@ def verify_download(h, original, wanted, recover):
             time.sleep(.15)
     return dict(ok=True, **{k:result[k] for k in ('state','progress','left','speed','selectionStuck','failure') if k in result})
 
+def start_selected(t, wanted):
+    # Removal of the draft tag is irreversible from the picker's perspective.
+    # A timeout here may mean qBittorrent already started. Never auto-retry.
+    h = t['hash']
+    try:
+        q('start', dict(hashes=h))
+    except (Issue, OSError, http.client.HTTPException):
+        return dict(ok=True, state=t['state'], startPending=True)
+    try:
+        result = verify_download(h,t,wanted,False)
+    except (Unavailable, OSError, http.client.HTTPException):
+        return dict(ok=True, state=t['state'], startPending=True)
+    if result['state'] in STOPPED:
+        result['startPending'] = True
+    else:
+        pending_starts.pop(h,None)
+    return result
+
 def selected(h, t, ids):
     initial = PICK in flags(t)
     if initial:
@@ -483,8 +552,8 @@ def selected(h, t, ids):
     groups = [(wanted, 1), (all_ids - wanted, 0)] if initial else [(wanted - active, 1)]
     if not initial:
         wanted |= active
-        if wanted != active or t['state'].startswith(('stopped','paused')):
-            check_space(t,sum(max(0,f['size']-round(f['size']*f['progress'])) for f in fs if f['index'] in wanted))
+    if initial or wanted!=active or t['state'] in STOPPED:
+        check_space(t,bytes_needed(fs,wanted))
     for group, pr in groups:
         group = sorted(group)
         for i in range(0, len(group), 200):
@@ -500,13 +569,31 @@ def selected(h, t, ids):
     check(t and t.get('added_on')==original.get('added_on'), 'Раздача изменилась')
     if not initial:
         check(PICK not in flags(t))
-        if t['state'].startswith(('stopped', 'paused')) and original['state'].startswith(('stopped','paused')):
+        if wanted!=active and t['state'] in STOPPED and original['state'] in STOPPED:
             q('start', dict(hashes=h))
         return verify_download(h,original,wanted,wanted!=active)
-    check(t and PICK in flags(t) and t['state'] in ('stoppedDL','pausedDL','stoppedUP','pausedUP'))
-    q('start', dict(hashes=h))
-    q('removeTags', dict(hashes=h, tags=PICK))
-    return verify_download(h,original,wanted,False)
+    check(PICK in flags(t) and t['state'] in STOPPED and not mixed_selection(t), DRAFT_WARNING)
+    # Record the exact selection before sending the request. If the reply is
+    # lost, a later read can offer a retry only for the same untagged pause.
+    pending_starts[h] = (t.get('added_on'), frozenset(wanted))
+    try:
+        q('removeTags', dict(hashes=h, tags=PICK))
+    except (Unavailable, OSError, http.client.HTTPException):
+        current = get(h)
+        if not current or PICK in flags(current):
+            raise
+    for _ in range(10):
+        current = get(h)
+        check(current and current.get('added_on')==original.get('added_on'), DRAFT_WARNING)
+        if PICK not in flags(current):
+            break
+        check(current['state'] in STOPPED, DRAFT_WARNING)
+        time.sleep(.15)
+    else:
+        raise Issue('Метка выбора ещё не снята. Проверьте раздачу в qBittorrent.')
+    check(current['state'] in STOPPED, DRAFT_WARNING)
+    check({f['index'] for f in files(h) if f['priority']>0}==wanted, DRAFT_WARNING)
+    return start_selected(current,wanted)
 
 def video(f):
     return Path(f['name']).suffix.lower() in MEDIA
@@ -709,9 +796,9 @@ def history(h):
         return {str(i):dict(rev=r,time=s,duration=d,percent=p) for i,r,s,d,p in db.execute(
             'SELECT file,rev,seconds,duration,percent FROM progress WHERE torrent=?',(h,))}
 
-def library_metadata(hashes):
+def library_metadata(hashes, summary=False):
     """Read seasons and positions together. Release SQLite before querying qBittorrent."""
-    data = {h: dict(history={}, season=None) for h in hashes}
+    data = {h: dict(historyRev=0) if summary else dict(historyRev=0, history={}, season=None) for h in hashes}
     if not data or not DB.is_file():
         return data
     keys = list(data)
@@ -720,67 +807,17 @@ def library_metadata(hashes):
         for offset in range(0, len(keys), 400):
             batch = keys[offset:offset+400]
             where = ' WHERE torrent IN (' + ','.join('?' for _ in batch) + ')'
+            if summary:
+                for h, rev in db.execute('SELECT torrent,MAX(rev) FROM progress' + where + ' GROUP BY torrent', batch):
+                    data[h]['historyRev'] = rev
+                continue
             for h, n in db.execute('SELECT torrent,number FROM seasons' + where, batch):
                 data[h]['season'] = n
             for h, i, r, s, d, p in db.execute(
                     'SELECT torrent,file,rev,seconds,duration,percent FROM progress' + where, batch):
+                data[h]['historyRev'] = max(data[h]['historyRev'], r)
                 data[h]['history'][str(i)] = dict(rev=r, time=s, duration=d, percent=p)
     return data
-
-# In parallel mode the only two calls to the old service are catalogue reads.
-# Never forward client bodies, playback commands, history changes or file URLs.
-preview_cache={}
-def preview_read(route,h=None):
-    check(SOURCE and ((route=='list' and h is None) or
-                      (route=='files' and isinstance(h,str) and HASH.fullmatch(h))))
-    now=time.monotonic()
-    if h and preview_cache.get(h,(0,))[0]>now:
-        return preview_cache[h][1]
-    conn=http.client.HTTPConnection(SOURCE,timeout=10)
-    try:
-        conn.request('POST','/_nas/'+route,json.dumps({'hash':h} if h else {}),
-                     {'Origin':'http://'+SOURCE,'Content-Type':'application/json',LEGACY_HEADER:'1'})
-        with conn.getresponse() as r:
-            check(r.status==200, 'Каталог 1.5.6 недоступен')
-            raw=r.read(12000001)
-            check(len(raw)<=12000000)
-            data=json.loads(raw)
-            check(isinstance(data,dict) and not data.get('error'), 'Не удалось прочитать каталог 1.5.6')
-    finally:
-        conn.close()
-    if h:
-        check(data.get('hash')==h)
-        for f in data['files']:
-            f.pop('url',None)
-        if len(preview_cache)>=32:
-            preview_cache.clear()
-        preview_cache[h]=(now+3,data)
-    return data
-
-def preview_list():
-    data=preview_read('list')
-    rows=[row for row in data['items'] if HASH.fullmatch(row['hash']) and not row['pick']]
-    # A one-time snapshot of season and resume positions into the new volume.
-    with closing(sqlite3.connect(DB)) as db, db:
-        db.execute('BEGIN IMMEDIATE')
-        if not db.execute('SELECT 1 FROM imports WHERE id=1').fetchone():
-            points=[]
-            for row in rows:
-                h=row['hash']
-                if type(row.get('season')) is int:
-                    db.execute('INSERT OR IGNORE INTO seasons VALUES (?,?)',(h,row['season']))
-                for i,pt in row.get('history',{}).items():
-                    points.append((pt['rev'],h,int(i),pt['time'],pt['duration'],pt['percent']))
-            for _,*args in sorted(points):
-                db.execute('INSERT OR IGNORE INTO progress(torrent,file,seconds,duration,percent) VALUES(?,?,?,?,?)',args)
-            db.execute('INSERT INTO imports VALUES(1)')
-    metadata = library_metadata(row['hash'] for row in rows)
-    for row in rows:
-        row.update(metadata[row['hash']])
-        if row['history'] and not row.get('tracks'):
-            row['tracks']=[dict(id=f['index'],name=f['name'],ready=playable(row,f))
-                           for f in files(row['hash']) if video(f) and f['priority']>0]
-    return dict(items=rows,free=data['free'])
 
 def playback_tag(d):
     session, episode = d.get('session'), d.get('episode')
@@ -847,8 +884,8 @@ def progress(t, d, *, zidoo=False, expected_name=None):
         current = old[0] if old else 0
         # A replay after a disconnect might predate another player's exit or
         # repeat a committed request whose response was lost.
-        check(current==rev or (report is not None and not report.get('retry') and manual_revision(db,h,i)<=rev<current),
-              'Прогресс изменился на другом устройстве. Откройте список заново.')
+        if current!=rev and not (report is not None and not report.get('retry') and manual_revision(db,h,i)<=rev<current):
+            raise Conflict('Прогресс изменился на другом устройстве. Откройте список заново.')
         new = db.execute('INSERT OR REPLACE INTO progress(torrent,file,seconds,duration,percent) VALUES(?,?,?,?,?)',
                          (h,i,s,length,pct)).lastrowid
         if not zidoo and report is None:
@@ -861,7 +898,9 @@ ZIDOO_HOST = os.getenv('ZIDOO_HOST', '').strip()
 ZIDOO_SMB_ROOT = os.getenv('ZIDOO_SMB_ROOT', '').strip().rstrip('/')
 ZIDOO_CONTROL = threading.Lock()
 ZIDOO_OPENING = threading.Lock()
+ZIDOO_OPENING_HASH = None
 ZIDOO_WAKE = threading.Event()
+ZIDOO_NEXT_WAKE = 0
 INTERVAL=int(os.getenv('ZIDOO_INTERVAL','10'))
 if not 5<=INTERVAL<=60:
     raise ValueError('ZIDOO_INTERVAL must be 5..60')
@@ -906,6 +945,7 @@ def smb_key(path, previous=None):
     return None
 
 def zidoo_open(d):
+    global ZIDOO_OPENING_HASH
     check(smb_enabled(), 'Проверьте настройки Zidoo на NAS')
     url = d.get('url')
     m = isinstance(url,str) and PLAY_PATH.fullmatch(url)
@@ -919,6 +959,7 @@ def zidoo_open(d):
                 f = t and next((v for v in files(h) if v['index']==i),None)
                 check(f and playable(t,f), 'Файл недоступен')
                 path = ZIDOO_SMB_ROOT + '/' + h + '/' + str(media_path(h,f))
+                ZIDOO_OPENING_HASH = h
             try:
                 route = '/ZidooFileControl/openFile?path=' + quote(path,safe='') + '&videoplaymode=0'
                 check(zidoo_request(ZIDOO_HOST,route)['status']==200, 'Zidoo не открыла файл по SMB')
@@ -954,6 +995,8 @@ def zidoo_open(d):
             except (OSError, http.client.HTTPException, ValueError):
                 raise Issue('Проверьте подключение к Zidoo и доступ к SMB')
     finally:
+        with LOCK:
+            ZIDOO_OPENING_HASH = None
         ZIDOO_OPENING.release()
 
 def zidoo_point(data, previous=None):
@@ -1116,6 +1159,16 @@ def zidoo_worker(host):
             print('NAS Zidoo',state,flush=True)
         ZIDOO_STATE=state
 
+def wake_zidoo(address):
+    # Caller holds LOCK. Range requests must not defeat the worker's backoff.
+    global ZIDOO_NEXT_WAKE
+    if not ZIDOO_HOST or address!=ZIDOO_HOST or ZIDOO_STATE not in ('idle','unavailable'):
+        return
+    now = time.monotonic()
+    if now >= ZIDOO_NEXT_WAKE:
+        ZIDOO_NEXT_WAKE = now + (120 if ZIDOO_STATE=='unavailable' else INTERVAL)
+        ZIDOO_WAKE.set()
+
 def start_zidoo():
     global ZIDOO_STATE
     if not ZIDOO_HOST:
@@ -1135,11 +1188,11 @@ def start_zidoo():
 def with_counts(t, metadata=None):
     data = snapshot(t)
     h = t['hash']
-    if data['pick'] or t['state'] in ('metaDL','forcedMetaDL','allocating','checkingResumeData'):
-        return data
     data.update((metadata if metadata is not None else library_metadata([h]))[h])
+    if PICK in flags(t) or t['state'] in ('metaDL','forcedMetaDL','allocating','checkingResumeData'):
+        return data
     series = data['key'].startswith('ln-tv-')
-    stamp = (bool(data['history']), series, t['progress'], t['size'], t['state'])
+    stamp = (t.get('added_on'), bool(data['history']), series, t['progress'], t['size'], t['state'])
     saved = counts_cache.get(h)
     if saved and saved[0] == stamp and saved[1] > time.monotonic():
         data.update(saved[2])
@@ -1169,6 +1222,7 @@ def with_counts(t, metadata=None):
 def discard(h, t, d):
     check(d.get('confirm') is True, 'Подтвердите удаление незавершённого выбора')
     check_selection(t, d)
+    check(not mixed_selection(t), DRAFT_WARNING)
     check(PICK in flags(t) and t['state'] in ('stoppedDL','pausedDL','metaDL','forcedMetaDL','queuedDL','error') and t['progress']==0
           and t.get('completed',0)==0, 'Можно убрать только остановленную задачу без скачанных данных')
     check(not any(f['progress']>0 for f in files(h)), 'В раздаче уже есть загруженные файлы')
@@ -1200,6 +1254,8 @@ def expire_selections():
                 if t:
                     discard(h,t,dict(confirm=True,selection=token))
                 selections.pop(h,None)
+            except Unavailable:
+                continue
             except Issue:
                 # Fail closed for changed tasks, including anything with data.
                 selections.pop(h,None)
@@ -1230,11 +1286,13 @@ def delete_targets(key, hashes, card=False):
     result = []
     for h in hashes:
         t = by_hash[h]
+        check(not mixed_selection(t), DRAFT_WARNING)
         check(owned(t) and PICK not in flags(t) and (snapshot(t)['key'] or 'hash-'+h)==key,
               'Можно удалить только загрузки этой карточки, добавленные через Lampa Vault')
         check(sum(bool(re.fullmatch('ln-(movie|tv)-[0-9]+', tag)) for tag in flags(t)) <= 1,
               'У раздачи несколько карточек. Проверьте метки в qBittorrent.')
-        check(not ACTIVE_TRACKER or not ACTIVE_TRACKER.key or ACTIVE_TRACKER.key[0] != h,
+        check(ZIDOO_OPENING_HASH != h and
+              (not ACTIVE_TRACKER or not ACTIVE_TRACKER.key or ACTIVE_TRACKER.key[0] != h),
               'Сначала остановите воспроизведение на Zidoo')
         check(t['state'] not in ('moving','allocating','checkingResumeData'), 'Дождитесь окончания обработки файлов')
         base = ROOT / h
@@ -1256,6 +1314,9 @@ def signature(t):
     return (t['hash'], t.get('added_on'), t['name'], PICK in flags(t),
             tuple((f['id'],f['name'],f['size'],f['priority']) for f in t['manifest']))
 
+def downloaded_size(task):
+    return sum(round(f['size'] * f['progress']) for f in task['manifest'])
+
 def review_delete(d):
     key, hashes = d.get('key'), d.get('hashes')
     check(d.get('scope') in (None, 'card'))
@@ -1272,13 +1333,13 @@ def review_delete(d):
     if card:
         tasks = [dict(hash=t['hash'], name=t['name'], first=t['manifest'][0]['name'], pick=PICK in flags(t),
                       count=len(t['manifest']),
-                      size=sum(round(f['size'] * f['progress']) for f in t['manifest'])) for t in rows]
+                      size=downloaded_size(t)) for t in rows]
         return dict(token=token, scope='card', key=key, count=len(tasks), tasks=tasks,
                     fileCount=sum(t['count'] for t in tasks), size=sum(t['size'] for t in tasks))
     task=rows[0]
     return dict(token=token,count=1,name=task['name'],hash=task['hash'],key=key,
                 season=season_number(task['hash']),files=task['manifest'],
-                size=sum(f['size'] for f in task['manifest']))
+                size=downloaded_size(task))
 
 def confirmed_delete(d):
     token=d.get('token')
@@ -1289,6 +1350,7 @@ def confirmed_delete(d):
     check(expected==tuple(map(signature,rows)), 'Список файлов изменился. Ничего не удалено.')
     q('delete',dict(hashes='|'.join(hashes),deleteFiles='true'))
     for h in hashes:
+        pending_starts.pop(h,None)
         counts_cache.pop(h,None)
         totals_cache.pop(h,None)
     for _ in range(15):
@@ -1297,14 +1359,57 @@ def confirmed_delete(d):
         time.sleep(.15)
     raise Issue('Удаление ещё не подтверждено qBittorrent. Обновите список.')
 
+# A mutation may partly succeed even when its HTTP response is lost.
+# Increment under LOCK before the first write to invalidate in-flight reads.
+CATALOG_WRITES = {'add','choose','resume','discard','delete','season'}
+catalog_revision = 0
+
+def list_catalog(d):
+    scope = d.get('scope')
+    for _ in range(3):
+        with LOCK:
+            revision = catalog_revision
+            torrents = [t for t in q('info?category=lampa&sort=added_on&reverse=true') if owned(t) and visible(t)]
+            live = {t['hash'] for t in torrents}
+            for cache in (counts_cache,totals_cache,pending_starts):
+                for h in cache.keys() - live:
+                    cache.pop(h,None)
+        # One SQLite snapshot per list. Never hold the qBittorrent lock here.
+        metadata = library_metadata(live) if scope is None else None
+        rows = []
+        for t in torrents:
+            # Yield to stream authorization and position saves between tasks.
+            with LOCK:
+                if revision != catalog_revision:
+                    break
+                if scope is None:
+                    rows.append(with_counts(t,metadata))
+                else:
+                    rows.append(dict(snapshot(t), **selection_totals(t)))
+        else:
+            pending = pending_bytes(rows)
+            if scope is not None:
+                rows = [row for row in rows if (row['key'] or 'hash-'+row['hash']) == scope]
+                revisions = library_metadata((row['hash'] for row in rows), summary=True)
+                for row in rows:
+                    row.update(revisions[row['hash']])
+            result = dict(items=rows, free=disk_free(), pendingBytes=pending, instance=INSTANCE)
+            if scope == '':
+                result['existing'] = d.get('hash') in live
+            with LOCK:
+                if revision == catalog_revision:
+                    return result
+    raise Unavailable('Список загрузок изменился. Обновите его ещё раз.')
+
 PREVIEW_ROUTES={'list','files','progress','playback','season','zidoo','status'}
 def dispatch(route, d):
+    global catalog_revision
     check(not PREVIEW or route in PREVIEW_ROUTES,'Параллельная версия не изменяет загрузки')
+    if route in CATALOG_WRITES:
+        catalog_revision += 1
     if route=='status':
         return dict(version=VERSION, preview=PREVIEW, zidoo=ZIDOO_STATE, interval=INTERVAL,
-                    catalog='1.5.6' if SOURCE else 'qBittorrent')
-    if SOURCE and route=='list':
-        return preview_list()
+                    catalog='qBittorrent')
     if route == 'parser':
         reason=d.get('reason')
         check(isinstance(reason,str) and re.fullmatch('missing|network|timeout|http[1-5][0-9]{2}|size|html|empty|format',reason))
@@ -1318,30 +1423,26 @@ def dispatch(route, d):
     if route == 'delete':
         return confirmed_delete(d)
     if route == 'list':
-        torrents = [t for t in q('info?category=lampa&sort=added_on&reverse=true') if owned(t) and PICK not in flags(t)]
-        live = {t['hash'] for t in torrents}
-        for cache in (counts_cache,totals_cache):
-            for h in cache.keys() - live:
-                cache.pop(h,None)
-        if 'scope' in d:
-            # Use cached selection totals, including for a capacity-only read.
-            scope = d['scope']
-            all_rows = [dict(snapshot(t), **selection_totals(t)) for t in torrents]
-            pending = pending_bytes(all_rows)
-            if scope == '':
-                return dict(items=[],free=disk_free(),pendingBytes=pending,existing=d.get('hash') in live)
-            rows = [row for row in all_rows if (row['key'] or 'hash-'+row['hash']) == scope]
-        else:
-            metadata = library_metadata(t['hash'] for t in torrents if PICK not in flags(t))
-            rows = [with_counts(t, metadata) for t in torrents]
-            pending = pending_bytes(rows)
-        return dict(items=rows, free=disk_free(), pendingBytes=pending)
+        return list_catalog(d)
     if route == 'add':
         return add(d)
     h = d.get('hash')
     t = get(h)
     check(t, 'Загрузка больше не найдена')
+    if mixed_selection(t):
+        check(route=='files' and not d.get('selection'), DRAFT_WARNING)
+        return dict(snapshot(t), instance=INSTANCE, files=[], **library_metadata([h])[h])
     if route == 'resume':
+        if d.get('retryStart') is True:
+            check(snapshot(t).get('startPending'), 'Состояние раздачи изменилось')
+            wanted = pending_starts[h][1]
+            fs = files(h)
+            check({f['index'] for f in fs if f['priority']>0}==wanted, DRAFT_WARNING)
+            check_space(t,bytes_needed(fs,wanted))
+            current = get(h)
+            check(current and snapshot(current).get('startPending'), 'Состояние раздачи изменилось')
+            counts_cache.pop(h,None)
+            return start_selected(current,wanted)
         if d.get('retrySelection') is True:
             check(PICK not in flags(t) and t['state'] in SEEDING, 'Состояние раздачи изменилось')
             fs = files(h)
@@ -1350,9 +1451,13 @@ def dispatch(route, d):
             return verify_download(h,t,{f['index'] for f in fs if f['priority']>0},True)
         check(t['state']=='error' and PICK not in flags(t),
               'Состояние изменилось. Возобновить можно только раздачу с ошибкой.')
-        free = disk_free()
-        check(free is not None, 'Не удалось прочитать папку загрузок на NAS.')
-        check(free>0, 'Нет свободного места на NAS. Освободите место и повторите.')
+        fs = files(h)
+        wanted = {f['index'] for f in fs if f['priority']>0}
+        needed = bytes_needed(fs,wanted) if fs else remaining(t)
+        check_space(t,max(1,needed))
+        current = get(h)
+        check(current and current.get('added_on')==t.get('added_on') and
+              current['state']=='error' and PICK not in flags(current), 'Состояние раздачи изменилось')
         q('start', dict(hashes=h))
         counts_cache.pop(h, None)
         return dict(ok=True)
@@ -1381,7 +1486,7 @@ def dispatch(route, d):
         selections.pop(h,None)
         return result
     check(route == 'files')
-    data = snapshot(t)
+    data = dict(snapshot(t), instance=INSTANCE)
     # Live diagnostics belong only to the open release, never to the counts cache.
     eta = t.get('eta')
     if type(eta) is int and 0 < eta < 8640000:
@@ -1395,7 +1500,7 @@ def dispatch(route, d):
         check_selection(t,d)
         # A waiting picker needs only the live state, not the library database.
         if t['state'] not in ('stoppedDL','pausedDL'):
-            return dict(data, files=[])
+            return dict(data, files=[], historyRev=0)
     data.update(library_metadata([h])[h])
     data['files'] = []
     if t['state'] not in ('metaDL','forcedMetaDL','allocating','checkingResumeData') and (
@@ -1451,15 +1556,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/_nas/health':
                 return self.reply(dict(ok=True, version=VERSION, torrserver=TORRSERVER_MODE,
                                        home_sync=bool(SYNC_ORIGIN), password_set=bool(PASSWORD), qbt_authenticated=qbt.auth,
-                                       data_mounted=ROOT.is_dir(), zidoo=ZIDOO_STATE, preview=PREVIEW, catalog='1.5.6' if SOURCE else 'qBittorrent'))
+                                       data_mounted=ROOT.is_dir(), zidoo=ZIDOO_STATE, preview=PREVIEW, catalog='qBittorrent'))
             m = PLAY_PATH.fullmatch(path)
             check(m)
             with LOCK:
                 uri, mime = stream(m[1], int(m[2]), m[3])
+                if self.command=='GET':
+                    wake_zidoo(self.headers.get('X-Real-IP'))
             self.send_response(200)
-            if (ZIDOO_HOST and self.command=='GET' and
-                    self.headers.get('X-Real-IP')==ZIDOO_HOST and ZIDOO_STATE=='idle'):
-                ZIDOO_WAKE.set()
             print('NAS stream authorized')
             self.send_header('X-Accel-Redirect', uri)
             self.send_header('Content-Type', mime)
@@ -1492,13 +1596,16 @@ class Handler(BaseHTTPRequestHandler):
         route = path[6:]
         if route=='progress':
             sync_before_return(d)
-        with LOCK:
-            try:
-                result = dispatch(route, d)
-            except Issue:
-                if route=='progress':
-                    print('NAS progress rejected',flush=True)
-                raise
+        if route in ('list','status','parser','playback'):
+            result = dispatch(route, d)
+        else:
+            with LOCK:
+                try:
+                    result = dispatch(route, d)
+                except Issue:
+                    if route=='progress':
+                        print('NAS progress rejected',flush=True)
+                    raise
         if route in ('add','choose','discard','delete','resume'):
             print('NAS', route, 'existing' if result.get('existing') else 'ok')
         if route in ('list','files') and smb_enabled():
@@ -1514,7 +1621,7 @@ class Handler(BaseHTTPRequestHandler):
             print('NAS history error',type(e).__name__,flush=True)
             self.reply(dict(error='Не удалось сохранить историю на NAS'),503)
         except Issue as e:
-            self.reply(dict(error=str(e)), 400)
+            self.reply(dict(error=str(e)), e.status)
         except (ValueError,TypeError,KeyError,IndexError):
             self.reply(dict(error='Проверьте данные раздачи и версию qBittorrent'), 400)
         except Exception as e:

@@ -29,7 +29,7 @@ def launch():
     assert auth['NAS_GATEWAY']==env['NAS_IP']
     assert auth['EXTRA_ORIGINS']==env['LAMPA_ORIGIN']
     assert auth['TORRSERVER_URL']==''
-    assert auth['PREVIEW']=='1' and 'PREVIEW_SOURCE' not in auth
+    assert auth['PREVIEW']=='1'
     assert 'ZIDOO_HOST' not in auth and 'REQUIRE_HISTORY' not in auth
     assert cfg['networks']['downloads']['name']=='proxy'
     assert item['image']=='ghcr.io/alekshas/lampa-vault:'+b.VERSION
@@ -158,7 +158,7 @@ class ReleaseTest(unittest.TestCase):
 
 class Test(unittest.TestCase):
     def setUp(self):
-        standard=patch.multiple(b,PREVIEW=False,SOURCE='',q=b.q,ACTIVE_TRACKER=None)
+        standard=patch.multiple(b,PREVIEW=False,q=b.q,ACTIVE_TRACKER=None)
         standard.start()
         self.addCleanup(standard.stop)
         tmp=tempfile.TemporaryDirectory()
@@ -170,6 +170,7 @@ class Test(unittest.TestCase):
         b.counts_cache.clear()
         b.totals_cache.clear()
         b.selections.clear()
+        b.pending_starts.clear()
         self.t={}
         self.calls=[]
         self.fs=[dict(index=i,priority=1,progress=0,name='Сезон 1/Серия #'+str(i)+'.mkv',size=6) for i in [0,2,3]]
@@ -191,6 +192,82 @@ class Test(unittest.TestCase):
         if method=='stop':self.t['state']='stoppedUP'
         if method=='start': self.t['state']='downloading'
         if method=='removeTags':self.t['tags']=self.t['tags'].replace(fields['tags'],'')
+    def test_binary_settings_reject_typos(self):
+        for name,default in (('PREVIEW','1'),('REQUIRE_HISTORY','0')):
+            with patch.dict(os.environ,clear=True):
+                self.assertEqual(b.binary_setting(name,default),default=='1')
+                for value in ('0','1'):
+                    os.environ[name]=value
+                    self.assertEqual(b.binary_setting(name,default),value=='1')
+                for value in ('','0 ','true','yes','2','no'):
+                    os.environ[name]=value
+                    self.assertRaisesRegex(ValueError,name,b.binary_setting,name,default)
+
+    def test_history_revision_and_instance(self):
+        self.zidoo_files()
+        for rev in (0,1,2):
+            if rev:
+                b.dispatch('progress',dict(hash=h,id=2 if rev==1 else 0,rev=0,
+                                           time=0,duration=0,percent=0,action='reset'))
+            detail=b.dispatch('files',dict(hash=h))
+            self.assertEqual(detail['historyRev'],rev)
+            self.assertTrue(detail['instance'])
+            for params in ({},dict(scope='ln-tv-123')):
+                result=b.dispatch('list',params)
+                self.assertEqual(result['instance'],detail['instance'])
+                self.assertEqual(result['items'][0]['historyRev'],rev)
+                if params:
+                    self.assertNotIn('history',result['items'][0])
+        self.assertEqual(b.dispatch('list',dict(scope=''))['instance'],detail['instance'])
+
+    def test_list_does_not_mix_snapshots(self):
+        b.add(dict(uri=uri,key='ln-tv-123'))
+        metadata=b.library_metadata
+        def read(keys):
+            self.assertFalse(b.LOCK.locked())
+            data=metadata(keys)
+            if self.t:
+                with b.LOCK:
+                    token=b.dispatch('review',dict(key='ln-tv-123',hashes=[h]))['token']
+                    b.dispatch('delete',dict(token=token,confirm=True))
+            return data
+        with patch.object(b,'library_metadata',read):
+            self.assertEqual(b.dispatch('list',{})['items'],[])
+        self.assertNotIn(h,b.counts_cache)
+
+    def test_progress_transient_and_stale_status(self):
+        self.zidoo_files()
+        def status(point):
+            raw=json.dumps(point).encode()
+            headers=BytesParser().parsebytes((
+                f'Origin: {b.LAMPA_ORIGIN}\r\nHost: {b.WEB_HOST}\r\nContent-Length: {len(raw)}\r\n'
+                'X-Lampa-Vault: 1\r\nContent-Type: application/json\r\n\r\n').encode())
+            codes=[]
+            handler=SimpleNamespace(path='/_nas/progress',command='POST',headers=headers,rfile=io.BytesIO(raw),
+                                    reply=lambda data,code=200:codes.append(code))
+            handler.serve=lambda:b.Handler.serve(handler)
+            b.Handler.do_POST(handler)
+            return codes[0]
+        point=self.player_return(720)
+        for code in (401,403,429,500,502,503):
+            client=b.Client()
+            client.auth=True
+            error=b.urllib.error.HTTPError('http://example.test',code,'test',None,None)
+            with patch.object(b,'q',client.call),patch.object(client,'request',side_effect=error):
+                self.assertEqual(status(point),503)
+                if code in (401,403):
+                    self.assertFalse(client.auth)
+        with patch.object(b,'PASSWORD','fixture'):
+            client=b.Client()
+            with patch.object(b,'q',client.call),patch.object(client,'request',side_effect=TimeoutError) as login:
+                self.assertEqual(status(point),503)
+                self.assertEqual(status(point),503)
+                self.assertEqual(login.call_count,1)
+        self.assertEqual(status(dict(point,time=-1)),400)
+        self.assertEqual(status(dict(hash=h,id=0,action='reset',time=0,duration=0,percent=0,rev=0)),200)
+        self.assertEqual(status(point),409)
+        self.assertEqual(b.history(h)['0']['time'],0)
+
     def test_pending_series_and_excluded_files(self):
         b.dispatch('add',dict(uri=uri,key='ln-tv-123',pick=False))
         self.fs[1]['priority']=0
@@ -315,6 +392,93 @@ class Test(unittest.TestCase):
         self.t['tags']=self.t['tags'].replace('ln-tv-123','ln-movie-123')
         with self.assertRaises(b.Issue):
             set_number(2)
+    def test_first_selection_and_resume_include_queue(self):
+        token=b.add(dict(uri=uri,pick=True))['selection']
+        row=dict(self.t,hash='e'*40,save_path=str(b.ROOT/('e'*40)),state='queuedDL',tags=b.TAG,size=10)
+        def queue(route,*args):
+            if route=='info?category=lampa':
+                return [self.t,row]
+            return self.q(route,*args)
+        with patch.object(b,'disk_free',return_value=14),patch.object(b,'q',queue):
+            self.assertRaisesRegex(b.Issue,'2 Б',b.dispatch,'choose',dict(hash=h,selection=token,ids=[2]))
+            self.assertFalse(any(k in ('filePrio','start','removeTags') for k,v in self.calls))
+            self.assertEqual([f['priority'] for f in self.fs],[1,1,1])
+            self.t.update(tags=b.TAG,state='error')
+            self.assertRaisesRegex(b.Issue,'14 Б',b.dispatch,'resume',dict(hash=h))
+            self.assertFalse(any(k=='start' for k,v in self.calls))
+
+    @patch('backend.time.sleep')
+    def test_confirm_before_start_and_pending_retry(self,sleep):
+        token=b.add(dict(uri=uri,pick=True,key='ln-tv-23'))['selection']
+        payload=dict(hash=h,ids=[2],selection=token)
+        def refuse_untag(route,*args):
+            if route!='removeTags':
+                return self.q(route,*args)
+        with patch.object(b,'q',refuse_untag):
+            self.assertRaises(b.Issue,b.dispatch,'choose',payload)
+        self.assertFalse(any(k=='start' for k,v in self.calls))
+        def refuse_start(route,*args):
+            if route=='start':
+                self.assertNotIn(b.PICK,b.flags(self.t))
+                routes=[k for k,v in self.calls]
+                self.assertIn('info?hashes='+h,routes[routes.index('removeTags')+1:])
+                raise b.Unavailable('offline')
+            return self.q(route,*args)
+        with patch.object(b,'q',refuse_start):
+            self.assertTrue(b.dispatch('choose',payload)['startPending'])
+        self.assertFalse(b.selections)
+        self.assertTrue(b.dispatch('list',{})['items'][0]['startPending'])
+        self.assertTrue(b.dispatch('files',dict(hash=h))['startPending'])
+        self.assertRaises(b.Issue,b.dispatch,'discard',dict(payload,confirm=True))
+        retry=dict(hash=h,retryStart=True)
+        with patch.object(b,'disk_free',return_value=5):
+            self.assertRaises(b.Issue,b.dispatch,'resume',retry)
+        with patch.dict(self.fs[0],priority=1):
+            self.assertRaises(b.Issue,b.dispatch,'resume',retry)
+        self.assertEqual(b.dispatch('resume',retry)['state'],'downloading')
+        self.t['state']='stoppedDL'
+        self.assertNotIn('startPending',b.dispatch('list',{})['items'][0])
+        self.assertRaises(b.Issue,b.dispatch,'resume',retry)
+        self.assertEqual([k for k,v in self.calls if k in ('start','delete')],['start'])
+
+    def test_untag_reply_lost_recovers_only_after_recheck(self):
+        token=b.add(dict(uri=uri,pick=True))['selection']
+        def lost_reply(route,*args):
+            result=self.q(route,*args)
+            if route=='removeTags':
+                raise b.Unavailable('offline')
+            if route=='start':
+                self.assertNotIn(b.PICK,b.flags(self.t))
+            return result
+        with patch.object(b,'q',lost_reply):
+            result=b.dispatch('choose',dict(hash=h,ids=[2],selection=token))
+        self.assertEqual(result['state'],'downloading')
+        self.assertFalse(b.pending_starts)
+        self.assertEqual(sum(k=='start' for k,v in self.calls),1)
+
+    def test_mixed_draft_visible_but_never_deleted(self):
+        token=b.add(dict(uri=uri,pick=True,key='ln-tv-23'))['selection']
+        self.t.update(state='queuedDL')
+        self.assertRaises(b.Issue,b.dispatch,'discard',dict(hash=h,selection=token,confirm=True))
+        self.t.update(state='downloading',progress=.5)
+        with patch.object(b.time,'monotonic',return_value=b.time.monotonic()+7201):
+            b.expire_selections()
+        self.assertFalse(b.selections)
+        for params in ({},dict(scope='ln-tv-23')):
+            result=b.dispatch('list',params)
+            row,=result['items']
+            self.assertTrue(row['recoveryRequired'])
+            self.assertFalse(row['pick'])
+            self.assertEqual(result['pendingBytes'],9)
+        self.assertEqual(b.dispatch('files',dict(hash=h))['files'],[])
+        self.assertRaises(b.Issue,b.dispatch,'review',dict(hashes=[h],key='ln-tv-23'))
+        self.assertRaises(b.Issue,b.dispatch,'discard',dict(hash=h,selection=token,confirm=True))
+        self.assertRaises(b.Issue,b.add,dict(uri=uri,pick=True))
+        self.assertFalse(any(k=='delete' for k,v in self.calls))
+        self.t.update(state='stoppedDL',progress=0)
+        self.assertEqual(b.dispatch('list',{})['items'],[])
+        self.assertNotEqual(b.add(dict(uri=uri,pick=True))['selection'],token)
+
     def test_transient_picker(self):
         def start():
             return b.add(dict(uri=uri,key='ln-tv-23',pick=True))['selection']
@@ -348,7 +512,7 @@ class Test(unittest.TestCase):
         query=dict(hash=h,selection=token)
         self.calls.clear()
         for state in ('queuedDL','metaDL','forcedMetaDL','checkingResumeData','allocating','error'):
-            self.t['state']=state
+            self.t.update(state=state,size=0)
             result=b.dispatch('files',query)
             self.assertEqual((result['state'],result['files']),(state,[]))
         self.assertTrue(all(k.startswith('info?') for k,v in self.calls))
@@ -364,7 +528,7 @@ class Test(unittest.TestCase):
     def test_cancel_waiting_picker(self):
         for state in ('queuedDL','metaDL','forcedMetaDL','error'):
             token=b.add(dict(uri=uri,pick=True))['selection']
-            self.t['state']=state
+            self.t.update(state=state,size=0)
             query=dict(hash=h,selection=token,confirm=True)
             with patch.dict(self.t,dict(completed=1)):
                 self.assertRaises(b.Issue,b.dispatch,'discard',query)
@@ -413,8 +577,11 @@ class Test(unittest.TestCase):
         self.assertRaises(b.Issue,b.dispatch,'review',dict(key=key,hashes=[h,'ef'*20]))
         info=b.dispatch('review',payload)
         self.assertEqual([x['name'] for x in info['files']],['S04E01.mkv','S05E01.mkv','S05E01.srt'])
-        self.assertEqual(info['size'],18)
+        self.assertEqual(info['size'],0)
         self.assertEqual(info['files'][-1]['priority'],0)
+        with patch.dict(self.fs[2],progress=.5):
+            for scope in (None,'card'):
+                self.assertEqual(b.dispatch('review',dict(payload,scope=scope))['size'],3)
         for changes in [dict(name='extra.mkv'),dict(priority=0),dict(size=7),dict(index=1)]:
             info=b.dispatch('review',payload)
             with patch.dict(self.fs[1],changes):
@@ -510,6 +677,43 @@ class Test(unittest.TestCase):
         self.addCleanup(setup.stop)
         paths=self.zidoo_files()
         return paths, [b.ZIDOO_SMB_ROOT+'/'+h+'/'+f['name'] for f in self.fs]
+
+    def test_smb_pending_blocks_confirmed_delete(self):
+        paths,_=self.smb_fixture()
+        payload=dict(key='ln-tv-123',hashes=[h])
+        token=b.dispatch('review',payload)['token']
+        def opening(*args):
+            self.assertFalse(b.LOCK.locked())
+            with b.LOCK:
+                self.assertRaisesRegex(b.Issue,'Zidoo',b.dispatch,'delete',dict(token=token,confirm=True))
+                self.assertRaisesRegex(b.Issue,'Zidoo',b.dispatch,'review',payload)
+            raise TimeoutError()
+        with patch.object(b,'zidoo_request',opening):
+            self.assertRaises(b.Issue,b.zidoo_open,dict(url=paths[0]))
+        self.assertNotIn(token,b.reviews)
+        self.assertIn('token',b.dispatch('review',payload))
+        self.assertFalse(any(k=='delete' for k,v in self.calls))
+
+    def test_http_wake_after_outage(self):
+        paths=self.zidoo_files()
+        host='10.1.1.20'
+        def serve(method='GET',address=host):
+            handler=SimpleNamespace(path=paths[0],command=method,headers={'X-Real-IP':address},
+                                    send_response=lambda *a:None,send_header=lambda *a:None,end_headers=lambda:None)
+            b.Handler.serve(handler)
+        with patch.multiple(b,ZIDOO_HOST=host,ZIDOO_STATE='unavailable',ZIDOO_SMB_ROOT='',ZIDOO_NEXT_WAKE=0), \
+                patch.object(b,'ZIDOO_WAKE') as wake,patch.object(b.time,'monotonic',return_value=120) as now:
+            serve('HEAD')
+            serve(address='10.1.1.21')
+            with patch.object(b,'stream',side_effect=b.Issue):
+                self.assertRaises(b.Issue,serve)
+            wake.set.assert_not_called()
+            serve()
+            serve()
+            wake.set.assert_called_once_with()
+            now.return_value=241
+            serve()
+            self.assertEqual(wake.set.call_count,2)
 
     def test_smb_route_and_detection(self):
         paths,_=self.smb_fixture()
@@ -1015,7 +1219,8 @@ class Test(unittest.TestCase):
         self.assertEqual(b.web_password('raw:raw:example'),'raw:example')
         self.assertEqual(b.web_password('example'),'example')
 
-    def test_one_file_large_release(self):
+    @patch('backend.disk_free',return_value=5*1024**3)
+    def test_one_file_large_release(self,free):
         for f,n in zip(self.fs,[21,4,25]):
             f['size']=n*1024**3
         result=b.add(dict(uri=uri,pick=True,key='ln-tv-23'))
@@ -1260,29 +1465,19 @@ class Test(unittest.TestCase):
         hdr['Origin']='http://other'
         self.assertRaises(b.Issue,go)
 
-    def test_preview_copy_and_play(self):
+    def test_preview_and_play(self):
         import threading
         self.zidoo_files()
         b.dispatch('season',dict(hash=h,season=2))
         save=dict(hash=h,id=0,rev=0,action='save',time=702,duration=1370,percent=51)
         b.dispatch('progress', save)
-        old={r:b.dispatch(r,dict(hash=h)) for r in ('list','files')}
-        calls=[]
-        class Source(b.BaseHTTPRequestHandler):
-            def log_message(self,*a): pass
-            def do_POST(self):
-                body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                calls.append((self.path,body,self.headers.get('Origin')))
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(json.dumps(old[self.path.split('/')[-1]]).encode())
+        old=b.dispatch('files',dict(hash=h))
         def server(handler):
             srv=b.ThreadingHTTPServer(('127.0.0.1',0),handler)
             self.addCleanup(srv.server_close)
             threading.Thread(target=srv.serve_forever,args=(.02,),daemon=True).start()
             self.addCleanup(srv.shutdown)
             return '127.0.0.1:'+str(srv.server_port)
-        source=server(Source)
         target=server(b.Handler)
         def request(path,payload=None,origin=b.LAMPA_ORIGIN,method=None):
             conn=b.http.client.HTTPConnection(target,timeout=3)
@@ -1298,9 +1493,7 @@ class Test(unittest.TestCase):
             code,raw,_=request('/_nas/'+route,kw)
             self.assertEqual(code,200,raw)
             return json.loads(raw)
-        b.preview_cache.clear()
-        with patch.multiple(b,PREVIEW=True,SOURCE=source,DB=b.ROOT/'v2.sqlite3',ORIGINS={b.LAMPA_ORIGIN,'http://client.test'}),patch.object(b,'q',side_effect=AssertionError):
-            b.init_history()
+        with patch.multiple(b,PREVIEW=True,ORIGINS={b.LAMPA_ORIGIN,'http://client.test'}):
             status,js,headers=request('/lampa-vault.js')
             self.assertEqual(status,200)
             self.assertIn(b'"preview":true',js)
@@ -1313,16 +1506,15 @@ class Test(unittest.TestCase):
             self.assertEqual(request('/_nas/list',{},origin='null')[0],400)
             for route in ['add','review','choose','delete','discard','nnm-check','parser']:
                 self.assertEqual(request('/_nas/'+route,{'hash':h})[0],400)
-            self.assertFalse(calls)
-            self.assertEqual(post('status')['catalog'],'1.5.6')
+            self.assertEqual(post('status')['catalog'],'qBittorrent')
             t=post('list')['items'][0]
             self.assertEqual(t['history']['0']['time'],702)
             self.assertEqual(t['season'],2)
             with patch.object(b,'KEY',b'separate-v2'):
                 details=post('files',hash=h)
                 url=details['files'][0]['url']
-                self.assertNotEqual(url,old['files']['files'][0]['url'])
-                self.assertEqual(request(old['files']['files'][0]['url'])[0],400)
+                self.assertNotEqual(url,old['files'][0]['url'])
+                self.assertEqual(request(old['files'][0]['url'])[0],400)
                 status,_,headers=request(url,method='HEAD')
                 self.assertEqual(status,200)
                 self.assertTrue(headers['X-Accel-Redirect'].startswith('/_nas_file/'+h+'/'))
@@ -1332,11 +1524,6 @@ class Test(unittest.TestCase):
                 t=post('list')['items'][0]
                 self.assertEqual(t['history']['0']['time'],730)
                 self.assertEqual(t['season'],1)
-            for path,body,origin in calls:
-                self.assertEqual(origin,'http://'+source)
-                self.assertIn((path,body),[('/_nas/list',{}),('/_nas/files',dict(hash=h))])
-        self.assertEqual(b.history(h)['0']['time'],702)
-        self.assertEqual(b.season_number(h),2)
 
     def test_no_idle_traffic(self):
         with patch.object(b,'ZIDOO_WAKE') as wake,patch.object(b,'zidoo_status',return_value={'status':806}) as status:

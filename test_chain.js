@@ -25,7 +25,7 @@ class Wire {
       this.status=res.status;this.responseText=await res.text();
       assert.equal(res.headers.get('access-control-allow-origin'),this.headers.Origin);
       if(this.url.endsWith('/progress') && this.link.drop){this.link.drop=false;return this.ontimeout()}
-      if(this.status===400 && this.url.endsWith('/progress') && JSON.parse(body).report.retry)return this.onload();
+      if(this.status===409 && this.url.endsWith('/progress') && JSON.parse(body).report.retry)return this.onload();
       assert.equal(this.status,200,this.responseText);this.onload();
     }));
   }
