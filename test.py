@@ -63,6 +63,7 @@ class Test(unittest.TestCase):
         b.init_history()
         b.q=self.q
         b.counts_cache.clear()
+        b.totals_cache.clear()
         b.selections.clear()
         self.t={}
         self.calls=[]
@@ -96,6 +97,37 @@ class Test(unittest.TestCase):
         self.assertNotIn('eta',item)
         self.assertNotIn('extras',b.dispatch('list',dict(scope='ln-tv-123'))['items'][0])
         self.assertFalse(any(c in ('filePrio','start') for c,_ in self.calls))
+
+    def test_stale_seed_selected_size_in_all_views(self):
+        b.add(dict(uri=uri,key='ln-tv-123'))
+        self.t.update(state='queuedUP',size=6,progress=1,amount_left=0,dlspeed=0)
+        self.fs[0]['progress']=1
+        self.fs[1]['progress']=.5
+        self.fs[2]['priority']=0
+        self.fs.append(dict(index=4,priority=1,name='sub.srt',size=2,progress=0))
+        cold=b.dispatch('list',dict(scope=''))
+        self.assertEqual(cold['pendingBytes'],5)
+        for d in ({},dict(scope='ln-tv-123')):
+            result=b.dispatch('list',d)
+            row,=result['items']
+            self.assertEqual(result['pendingBytes'],5)
+            self.assertEqual((row['size'],row['left'],row['selectionStuck']),(14,5,True))
+            self.assertAlmostEqual(row['progress'],9/14)
+        self.calls.clear()
+        self.assertEqual(b.dispatch('list',dict(scope=''))['pendingBytes'],5)
+        self.assertEqual(len(self.calls),1)
+        detail=b.dispatch('files',dict(hash=h))
+        self.assertEqual((detail['left'],detail['size']),(5,14))
+        self.t.update(state='downloading',size=14,progress=.75,amount_left=3)
+        self.assertEqual(b.dispatch('list',dict(scope=''))['pendingBytes'],3)
+        self.t.update(state='stoppedDL')
+        self.assertEqual(b.dispatch('list',{})['pendingBytes'],0)
+        self.t.update(state='uploading',progress=1,amount_left=0)
+        for f in self.fs:
+            if f['priority']:f['progress']=1
+        done=b.dispatch('list',{})
+        self.assertNotIn('selectionStuck',done['items'][0])
+        self.assertEqual(done['pendingBytes'],0)
 
     def test_release_diagnostics(self):
         b.dispatch('add',dict(uri=uri,key='ln-tv-123',pick=False))

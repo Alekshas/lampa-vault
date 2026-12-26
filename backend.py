@@ -290,10 +290,41 @@ def remaining(t):
         left = round(size * (1 - min(1, max(0, t['progress']))))
     return left
 
-def queued_bytes(t):
-    if t['state'] in DOWNLOADING and PICK not in flags(t):
-        return remaining(t)
-    return 0
+SEEDING = {'uploading','stalledUP','queuedUP','forcedUP'}
+totals_cache = {}
+
+def selection_totals(t, manifest=None):
+    # libtorrent may still report the old, completed selection as a seed.
+    # Reuse the manifest already fetched for the library or open release.
+    h = t['hash']
+    stamp = (t.get('added_on'),t['state'],t['size'],t.get('total_size'),t['progress']==1)
+    if manifest is None:
+        cached = totals_cache.get(h)
+        if cached and cached[0]==stamp and cached[1]>time.monotonic():
+            return cached[2]
+        if t['state'] not in SEEDING and t['progress']<1:
+            return {}
+        try:
+            manifest = files(h)
+        except (Issue, OSError):
+            return {}
+    size = left = 0
+    for f in manifest:
+        if f['priority']>0:
+            size += f['size']
+            if f['progress']<1:
+                left += max(1,round(f['size']*(1-f['progress']))) if f['size'] else 0
+    fields = {}
+    if left and (t['state'] in SEEDING or t['progress']==1 or size>t['size'] or not remaining(t)):
+        fields = dict(size=size,left=left,progress=1-left/size)
+        if t['state'] in SEEDING:
+            fields['selectionStuck'] = True
+    totals_cache[h] = (stamp,time.monotonic()+(10 if fields else 120),fields)
+    return fields
+
+def pending_bytes(rows):
+    return sum(row['left'] for row in rows if not row['pick'] and
+               (row['state'] in DOWNLOADING or row.get('selectionStuck')))
 
 def failure(t):
     # qBittorrent's raw error may contain a private path. Return only known codes.
@@ -1044,10 +1075,12 @@ def with_counts(t, metadata=None):
         data.update(saved[2])
     else:
         try:
-            all_videos = [f for f in files(h) if video(f)]
+            manifest = files(h)
+            all_videos = [f for f in manifest if video(f)]
             videos = [f for f in all_videos if f['priority'] > 0]
             ready = [playable(t,f) for f in videos]
             stats = dict(total=len(videos), ready=sum(ready))
+            stats.update(selection_totals(t,manifest))
             if not series and len(videos) < len(all_videos):
                 stats['moreVideos'] = True
             # The next episode may be in a different, still downloading release.
@@ -1057,7 +1090,7 @@ def with_counts(t, metadata=None):
             if series and not PREVIEW and len(all_videos)>len(videos):
                 stats['extras'] = [dict(id=f['index'],name=f['name']) for f in all_videos if f['priority']==0]
             data.update(stats)
-            ttl = 120 if stats['total'] and stats['ready'] == stats['total'] else 10
+            ttl = 120 if stats['total'] and stats['ready'] == stats['total'] and not stats.get('left') else 10
             counts_cache[h] = (stamp, time.monotonic()+ttl, stats)
         except (Issue, urllib.error.HTTPError):
             counts_cache.pop(h, None)
@@ -1187,6 +1220,7 @@ def confirmed_delete(d):
     q('delete',dict(hashes='|'.join(hashes),deleteFiles='true'))
     for h in hashes:
         counts_cache.pop(h,None)
+        totals_cache.pop(h,None)
     for _ in range(15):
         if not any(t['hash'] in hashes for t in q('info?category=lampa' if card else 'info?hashes='+hashes[0])):
             return dict(ok=True)
@@ -1215,21 +1249,23 @@ def dispatch(route, d):
         return confirmed_delete(d)
     if route == 'list':
         torrents = [t for t in q('info?category=lampa&sort=added_on&reverse=true') if owned(t) and PICK not in flags(t)]
-        if d.get('scope') == '':
-            # Capacity only, without catalogue metadata or file scans.
-            existing = any(t['hash']==d.get('hash') for t in torrents)
-            return dict(items=[], free=disk_free(), pendingBytes=sum(map(queued_bytes, torrents)), existing=existing)
-        elif 'scope' in d:
-            # One inexpensive info query per open series. No history or file scans.
+        live = {t['hash'] for t in torrents}
+        for cache in (counts_cache,totals_cache):
+            for h in cache.keys() - live:
+                cache.pop(h,None)
+        if 'scope' in d:
+            # Use cached selection totals, including for a capacity-only read.
             scope = d['scope']
-            rows = [row for row in map(snapshot,torrents) if (row['key'] or 'hash-'+row['hash']) == scope]
+            all_rows = [dict(snapshot(t), **selection_totals(t)) for t in torrents]
+            pending = pending_bytes(all_rows)
+            if scope == '':
+                return dict(items=[],free=disk_free(),pendingBytes=pending,existing=d.get('hash') in live)
+            rows = [row for row in all_rows if (row['key'] or 'hash-'+row['hash']) == scope]
         else:
-            live = {t['hash'] for t in torrents}
-            for h in counts_cache.keys() - live:
-                counts_cache.pop(h, None)
             metadata = library_metadata(t['hash'] for t in torrents if PICK not in flags(t))
             rows = [with_counts(t, metadata) for t in torrents]
-        return dict(items=rows, free=disk_free(), pendingBytes=sum(map(queued_bytes, torrents)))
+            pending = pending_bytes(rows)
+        return dict(items=rows, free=disk_free(), pendingBytes=pending)
     if route == 'add':
         return add(d)
     h = d.get('hash')
@@ -1264,6 +1300,7 @@ def dispatch(route, d):
         if PICK in flags(t) or d.get('selection'):
             check_selection(t,d)
         counts_cache.pop(h, None)
+        totals_cache.pop(h, None)
         result = selected(h, t, d.get('ids'))
         selections.pop(h,None)
         return result
@@ -1290,6 +1327,8 @@ def dispatch(route, d):
         manifest = files(h)
         if data['pick']:
             data['fileCount'] = len(manifest)
+        else:
+            data.update(selection_totals(t,manifest))
         for f in manifest:
             if video(f) or Path(f['name']).suffix.lower() in ('.srt','.ass','.ssa','.vtt','.sub','.idx','.mka','.ac3','.dts'):
                 ready = playable(t, f)
