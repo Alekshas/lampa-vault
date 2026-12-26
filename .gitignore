@@ -27,14 +27,15 @@
 !/test_split.py
 !/test_sync.js
 !/test_sync.py
-!/compose-lampa-vault-standalone.yml
 
-!/portainer-lampa-mx/
-/portainer-lampa-mx/*
-!/portainer-lampa-mx/START.txt
-!/portainer-lampa-mx/HELP.txt
-!/portainer-lampa-mx/lampa-vault.yml
-!/portainer-lampa-mx/portainer.env.example
+!/deploy/
+/deploy/*
+!/deploy/compose.yml
+!/deploy/portainer/
+/deploy/portainer/*
+!/deploy/portainer/START.txt
+!/deploy/portainer/HELP.txt
+!/deploy/portainer/portainer.env.example
 
 !/fixtures/
 /fixtures/*

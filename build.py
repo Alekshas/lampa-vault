@@ -1,5 +1,7 @@
-"""Test sources, run isolated containers with --local, or publish a verified Actions tag."""
+"""Test sources, prepare deployment files, or publish a verified Actions tag."""
 import argparse
+import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -7,11 +9,44 @@ import re
 import subprocess
 import sys
 import tempfile
+from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT=Path(__file__).resolve().parent
 PUBLIC=('Dockerfile','.dockerignore','VERSION','backend.py','plugin.js','nginx.conf','start.py')
 PLATFORMS=('linux/amd64','linux/arm64')
-IMAGE='ghcr.io/alekshas/lampa-vault'
+REPOSITORY='alekshas/lampa-vault'
+IMAGE='ghcr.io/'+REPOSITORY
+VERSION_PATTERN=r'[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?'
+
+def prepare_release(version, root=ROOT):
+    """Keep the checked-in stacks usable as-is and package only the public kit."""
+    updates={}
+    for path in (root/'deploy/compose.yml',root/'fixtures/lampac.yml'):
+        pattern=r'(?m)^    image: '+re.escape(IMAGE)+':'+VERSION_PATTERN+'$'
+        updates[path],count=re.subn(pattern,'    image: '+IMAGE+':'+version,path.read_text())
+        if count!=1:
+            raise SystemExit('Expected one Lampa Vault image in '+str(path))
+    template=updates[root/'deploy/compose.yml']
+    origin='${LAMPA_ORIGIN:?Set LAMPA_ORIGIN}'
+    if template.count(origin)!=1:
+        raise SystemExit('Expected one required LAMPA_ORIGIN in deploy/compose.yml')
+    kit=root/'deploy/portainer'
+    example=(kit/'portainer.env.example').read_text()
+    if any(not re.fullmatch('[A-Z_]+=',line) for line in example.splitlines()):
+        raise SystemExit('Keep portainer.env.example empty of values')
+    target=root/'release'/f'lampa-vault-portainer-{version}.zip'
+    target.parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        archive=Path(tmp)/target.name
+        with ZipFile(archive,'w',ZIP_DEFLATED) as package:
+            package.writestr('lampa-vault.yml',template.replace(origin,'${LAMPA_ORIGIN:-http://lampa.mx}'))
+            package.writestr('portainer.env.example',example)
+            for name in ('START.txt','HELP.txt'):
+                package.write(kit/name,name)
+        for path,data in updates.items():
+            path.write_text(data)
+        archive.replace(target)
+    return target
 
 def stage(folder, source=ROOT):
     for name in PUBLIC:
@@ -37,11 +72,53 @@ def check_tag(version, tag, source=ROOT):
     if not any(line.startswith(entry) for line in (source/'CHANGELOG.md').read_text().splitlines()):
         raise SystemExit('Missing changelog entry for '+tag)
 
+def ghcr(path, headers):
+    conn=http.client.HTTPSConnection('ghcr.io',timeout=30)
+    try:
+        conn.request('GET',path,headers=headers)
+        response=conn.getresponse()
+        return response.status,response.getheader('Docker-Content-Digest'),response.read()
+    except (OSError,http.client.HTTPException):
+        raise SystemExit('Cannot reach GHCR') from None
+    finally:
+        conn.close()
+
+def registry_json(data):
+    try:
+        payload=json.loads(data)
+    except ValueError:
+        raise SystemExit('Invalid GHCR response') from None
+    if not isinstance(payload,dict):
+        raise SystemExit('Invalid GHCR response')
+    return payload
+
+def manifest(version):
+    # Check what a public pull sees. A proxy 404, missing package or failed login
+    # is not confirmation that the requested version is free.
+    status,_,data=ghcr('/token?service=ghcr.io&scope=repository:'+REPOSITORY+':pull',{})
+    token=registry_json(data).get('token') if status==200 else None
+    if not isinstance(token,str) or not token:
+        raise SystemExit(f'Cannot get GHCR pull token (HTTP {status})')
+    status,digest,data=ghcr('/v2/'+REPOSITORY+'/manifests/'+version,{
+        'Authorization':'Bearer '+token,
+        'Accept':'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, '
+                 'application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json',
+    })
+    if status==404:
+        errors=registry_json(data).get('errors')
+        if (isinstance(errors,list) and len(errors)==1 and isinstance(errors[0],dict)
+                and errors[0].get('code')=='MANIFEST_UNKNOWN'):
+            return None
+    if status!=200:
+        raise SystemExit(f'Cannot resolve GHCR tag {version} (HTTP {status})')
+    if digest!='sha256:'+hashlib.sha256(data).hexdigest():
+        raise SystemExit('Invalid GHCR manifest digest for '+version)
+    return digest,registry_json(data)
+
 def publish(folder, version, builder):
     tag=IMAGE+':'+version
     revision=run('git','-C','release-source','rev-parse','HEAD').strip()
-    existing=subprocess.run(['docker','buildx','imagetools','inspect',tag],capture_output=True)
-    if existing.returncode==0:
+    if manifest(version) is not None:
         raise SystemExit('Refusing to overwrite '+tag)
     print('Публикую только',tag,flush=True)
     metadata=folder.parent/'metadata.json'
@@ -51,7 +128,10 @@ def publish(folder, version, builder):
         '--label','org.opencontainers.image.source=https://github.com/Alekshas/lampa-vault',
         '--metadata-file',str(metadata),'--push',str(folder))
     digest=json.loads(metadata.read_text())['containerimage.digest']
-    info=json.loads(run('docker','buildx','imagetools','inspect','--raw',IMAGE+'@'+digest))
+    published=manifest(version)
+    if published is None or published[0]!=digest:
+        raise SystemExit('Published tag does not match the build digest: '+tag)
+    info=published[1]
     actual={p.get('os','')+'/'+p.get('architecture','') for p in (m.get('platform',{}) for m in info['manifests'])}
     if not actual.issuperset(PLATFORMS):
         raise SystemExit('Incomplete image index for '+tag)
@@ -64,6 +144,7 @@ def main():
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--local',action='store_true')
     mode.add_argument('--push',action='store_true')
+    mode.add_argument('--prepare-release',action='store_true',help='Update Compose image tags and create the Portainer ZIP')
     parser.add_argument('--builder')
     parser.add_argument('--tag')
     args=parser.parse_args()
@@ -76,10 +157,13 @@ def main():
         parser.error('Publish from the GitHub Actions workflow after verification')
     source=ROOT/'release-source' if args.push else ROOT
     version=(source/'VERSION').read_text().strip()
-    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?',version):
+    if not re.fullmatch(VERSION_PATTERN,version):
         raise SystemExit('Expected a release or beta version')
     if args.tag is not None:
         check_tag(version,args.tag,source)
+    if args.prepare_release:
+        print(prepare_release(version))
+        return
     with tempfile.TemporaryDirectory() as name:
         folder=Path(name)/'context'
         folder.mkdir()

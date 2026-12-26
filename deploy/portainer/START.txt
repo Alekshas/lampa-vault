@@ -1,10 +1,9 @@
-Lampa Vault 2.0.0-beta.22 для lampa.mx
+Lampa Vault для lampa.mx
 Portainer · Docker Standalone · qBittorrent 5.x
 
 Для обновления в существующем сервисе замените только строку image
-и повторно разверните стек. Сохраните том, переменные и адрес плагина.
-
-    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.22
+на строку из lampa-vault.yml этого архива и повторно разверните стек.
+Сохраните том, переменные и адрес плагина.
 
 Следующие шаги предназначены для новой установки.
 
@@ -32,6 +31,10 @@ Portainer · Docker Standalone · qBittorrent 5.x
    NAS_SUBNET      192.168.10.0/24
    MEDIA_DIR       /volume1/data/torrents/lampa
    QBT_PASSWORD    пароль WebUI без добавления кавычек и префиксов
+
+   Загружайте только пустой пример. В форме введите сам пароль,
+   включая все его символы. Шаблон добавит raw: при запуске.
+   Если Portainer сообщает об ошибке кавычек, см. HELP.txt.
 
    Если сеть отличается от proxy, добавьте QBT_NETWORK с её именем.
    Если логин отличается от admin, добавьте QBT_USER.

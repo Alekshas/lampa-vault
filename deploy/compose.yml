@@ -1,4 +1,4 @@
-# Lampa Vault для Portainer и существующего qBittorrent 5.x в домашней сети.
+# Lampa Vault для Docker Compose или Portainer и существующего qBittorrent 5.x в домашней сети.
 # Создайте отдельный стек. Стеки ArrStack, Lampac и TorrServer менять не нужно.
 #
 # До запуска проверьте настройки qBittorrent в Portainer.
@@ -10,13 +10,14 @@
 #      в MEDIA_DIR. Например, если /volume1/data подключён как /data, укажите
 #      /volume1/data/torrents/lampa. Папка для скачанного через плагин отдельная.
 #
-# Заполните в Portainer → Stack → Environment variables. Примеры условные.
+# Заполните .env или Portainer → Stack → Environment variables. Примеры условные.
 #   NAS_IP          локальный IPv4 самого NAS, например 192.168.10.20
 #   NAS_SUBNET      домашняя сеть в формате CIDR, например 192.168.10.0/24
+#   NAS_GATEWAY     необязательно, IPv4 шлюза Docker, по умолчанию NAS_IP
 #   MEDIA_DIR       абсолютный путь к подготовленной папке на NAS
 #   LAMPA_ORIGIN    точный адрес доверенной страницы Lampa, включая http://
 #                   или https://, без пути и завершающего слеша
-#   QBT_PASSWORD    пароль WebUI qBittorrent, вводится только у получателя
+#   QBT_PASSWORD    пароль WebUI qBittorrent без префикса raw:
 #   QBT_USER        логин WebUI, по умолчанию admin
 #   QBT_NETWORK     общая сеть с qBittorrent, по умолчанию proxy
 #   NAS_PORT        свободный порт NAS, по умолчанию 9121
@@ -58,8 +59,7 @@ services:
     environment:
       NAS_HOST: "${NAS_IP:?Set NAS_IP}:${NAS_PORT:-9121}"
       NAS_SUBNET: "${NAS_SUBNET:?Set NAS_SUBNET}"
-      # Дополнительно к подсети разрешён только сам NAS.
-      NAS_GATEWAY: "${NAS_IP:?Set NAS_IP}"
+      NAS_GATEWAY: "${NAS_GATEWAY:-${NAS_IP}}"
       EXTRA_ORIGINS: "${LAMPA_ORIGIN:?Set LAMPA_ORIGIN}"
       TORRSERVER_URL: "${TORRSERVER_URL:-}"
       PREVIEW: "${NAS_PREVIEW:-1}"

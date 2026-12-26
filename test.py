@@ -1,4 +1,7 @@
 import os, json, tempfile, subprocess, unittest, io
+import hashlib
+import shutil
+from zipfile import ZipFile
 from pathlib import Path
 from types import SimpleNamespace
 import backend as b
@@ -10,10 +13,10 @@ from base64 import b64encode
 h = 'ab'*20
 uri = 'magnet:?xt=urn:btih:'+h+'&dn=Movie&tr=udp://tracker.test:123&ws=http://ignore.test'
 def launch():
-    args = ['docker','compose','-f','compose-lampa-vault-standalone.yml','config','--format','json']
+    args = ['docker','compose','--env-file',os.devnull,'-f','deploy/compose.yml','config','--format','json']
     env = dict(os.environ,NAS_IP='192.168.10.20',NAS_SUBNET='192.168.10.0/24',MEDIA_DIR='/media/lampa',
                LAMPA_ORIGIN='http://client.test',QBT_PASSWORD='test-only: #123!',QBT_USER='')
-    for key in ('NAS_PORT','QBT_NETWORK','NAS_PREVIEW','TORRSERVER_URL'):
+    for key in ('NAS_PORT','NAS_GATEWAY','QBT_NETWORK','NAS_PREVIEW','TORRSERVER_URL'):
         env.pop(key,None)
     def config():
         return json.loads(subprocess.check_output(args,env=env))
@@ -23,6 +26,7 @@ def launch():
     auth=item['environment']
     assert auth['QBT_USER']=='admin' and b.web_password(auth['QBT_PASSWORD'])==env['QBT_PASSWORD']
     assert auth['NAS_HOST']=='192.168.10.20:9121'
+    assert auth['NAS_GATEWAY']==env['NAS_IP']
     assert auth['EXTRA_ORIGINS']==env['LAMPA_ORIGIN']
     assert auth['TORRSERVER_URL']==''
     assert auth['PREVIEW']=='1' and 'PREVIEW_SOURCE' not in auth
@@ -35,22 +39,36 @@ def launch():
     mounts={v['target']:v for v in item['volumes']}
     assert mounts['/data/torrents/lampa']['read_only'] and mounts['/state']['source']=='history'
     env.update(QBT_USER='another-user',QBT_NETWORK='arrstack',NAS_PORT='10009',NAS_PREVIEW='0',
-               TORRSERVER_URL='http://media.test:8090')
+               NAS_GATEWAY='172.30.0.1',TORRSERVER_URL='http://media.test:8090')
     alt=config()
     assert alt['networks']['downloads']['name']=='arrstack'
     full=alt['services']['lampa-vault']['environment']
     assert full['NAS_HOST']=='192.168.10.20:10009' and full['PREVIEW']=='0'
+    assert full['NAS_GATEWAY']==env['NAS_GATEWAY']
     assert full['QBT_USER']=='another-user'
     assert full['TORRSERVER_URL']==env['TORRSERVER_URL']
-    portable=subprocess.check_output(['docker','compose','-f','portainer-lampa-mx/lampa-vault.yml',
-                                      'config','--format','json'],env=env)
-    service=json.loads(portable)['services']['lampa-vault']
-    assert service['image']==item['image'] and service.get('pull_policy','missing')=='missing'
-    assert service['environment']['TORRSERVER_URL']==env['TORRSERVER_URL']
     for key in ('NAS_IP','NAS_SUBNET','MEDIA_DIR','LAMPA_ORIGIN','QBT_PASSWORD'):
         assert subprocess.run(args,env=dict(env,**{key:''}),capture_output=True).returncode!=0
+    with tempfile.TemporaryDirectory() as work:
+        with prepare_kit(Path(work),b.VERSION) as kit:
+            args[args.index('-f')+1]=kit.extract('lampa-vault.yml',work)
+        assert config()['services']['lampa-vault']==alt['services']['lampa-vault']
+        for key in ('QBT_USER','QBT_NETWORK','NAS_PORT','NAS_PREVIEW','NAS_GATEWAY','TORRSERVER_URL','LAMPA_ORIGIN'):
+            del env[key]
+        service=config()['services']['lampa-vault']
+        assert service['image']==item['image'] and service.get('pull_policy','missing')=='missing'
+        assert service['environment']==dict(auth,EXTRA_ORIGINS='http://lampa.mx')
+        for key in ('NAS_IP','NAS_SUBNET','MEDIA_DIR','QBT_PASSWORD'):
+            assert subprocess.run(args,env=dict(env,**{key:''}),capture_output=True).returncode!=0
     subprocess.run(['node','--check','plugin.js'],check=True)
     subprocess.run(['node','test.js'],check=True)
+
+def prepare_kit(root,version):
+    for name in ('deploy/compose.yml','deploy/portainer/START.txt','deploy/portainer/HELP.txt',
+                 'deploy/portainer/portainer.env.example','fixtures/lampac.yml'):
+        (root/name).parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(build.ROOT/name,root/name)
+    return ZipFile(build.prepare_release(version,root))
 
 class ReleaseTest(unittest.TestCase):
     def test_release_tag_and_changelog(self):
@@ -66,12 +84,77 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual({p.name for p in Path(work).iterdir()},
                              {'Dockerfile','.dockerignore','VERSION','backend.py','plugin.js','nginx.conf','start.py'})
 
-    def test_existing_image_is_preserved(self):
-        with patch.object(build,'run',return_value='revision') as run, patch.object(build.subprocess,'run') as inspect:
-            inspect.return_value.returncode=0
-            with self.assertRaisesRegex(SystemExit,'Refusing to overwrite'):
-                build.publish(Path('.'),b.VERSION,'test')
-            run.assert_called_once_with('git','-C','release-source','rev-parse','HEAD')
+    def test_prepare_release(self):
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)
+            version='1.2.3-beta.123'
+            with prepare_kit(root,version) as kit:
+                self.assertEqual(set(kit.namelist()),{'START.txt','HELP.txt','portainer.env.example','lampa-vault.yml'})
+                self.assertEqual(Path(kit.filename),root/'release'/f'lampa-vault-portainer-{version}.zip')
+                template=(root/'deploy/compose.yml').read_text()
+                self.assertIn(build.IMAGE+':'+version,template)
+                self.assertIn(build.IMAGE+':'+version,(root/'fixtures/lampac.yml').read_text())
+                self.assertEqual(kit.read('lampa-vault.yml').decode(),
+                                 template.replace('${LAMPA_ORIGIN:?Set LAMPA_ORIGIN}','${LAMPA_ORIGIN:-http://lampa.mx}'))
+            (root/'deploy/portainer/portainer.env.example').write_text('QBT_PASSWORD=example\n')
+            self.assertRaises(SystemExit,build.prepare_release,version,root)
+
+    def test_compose_quoted_password(self):
+        with tempfile.TemporaryDirectory() as work:
+            env=Path(work)/'stack.env'
+            env.write_text("QBT_PASSWORD='\"demo#it\\'s'\n")
+            args=['docker','compose','--env-file',str(env),'-f','deploy/compose.yml','config','--format','json']
+            settings=dict(os.environ,NAS_IP='192.168.10.20',NAS_SUBNET='192.168.10.0/24',MEDIA_DIR='/media/lampa',
+                          LAMPA_ORIGIN='http://client.test')
+            settings.pop('QBT_PASSWORD',None)
+            svc=json.loads(subprocess.check_output(args,env=settings))['services']['lampa-vault']
+            self.assertEqual(b.web_password(svc['environment']['QBT_PASSWORD']),'"demo#it\'s')
+
+    token=(200,None,b'{"token":"test-only"}')
+    missing=(404,None,b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}')
+    index=b'{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
+    digest='sha256:'+hashlib.sha256(index).hexdigest()
+
+    def test_publication_requires_explicit_absence(self):
+        for response in ((200,self.digest,self.index),(401,None,b''),(503,None,b''),(404,None,b'{}'),
+                         (404,None,b'{"errors":[{"code":"NAME_UNKNOWN"}]}'),(404,None,b'<html>'),
+                         (404,None,b'{"errors":[{"code":"MANIFEST_UNKNOWN"},{"code":"DENIED"}]}')):
+            with self.subTest(response=response), patch.object(build,'ghcr',side_effect=[self.token,response]), \
+                    patch.object(build,'run',return_value='revision') as run:
+                with self.assertRaises(SystemExit):
+                    build.publish(Path('.'),b.VERSION,'test')
+                run.assert_called_once_with('git','-C','release-source','rev-parse','HEAD')
+        with patch.object(build,'ghcr',return_value=self.missing):
+            self.assertRaises(SystemExit,build.manifest,b.VERSION)
+        with patch.object(build.http.client,'HTTPSConnection') as conn:
+            conn.return_value.request.side_effect=TimeoutError()
+            self.assertRaises(SystemExit,build.manifest,b.VERSION)
+
+    def test_published_tag_is_checked(self):
+        valid=(200,self.digest,self.index)
+        partial=b'{"manifests":[{"platform":{"os":"linux","architecture":"arm64"}}]}'
+        partial_digest='sha256:'+hashlib.sha256(partial).hexdigest()
+        for actual,digest,error in ((self.missing,self.digest,'does not match'),
+                                    ((200,'sha256:'+'1'*64,self.index),self.digest,'Invalid GHCR manifest'),
+                                    (valid,'sha256:'+'2'*64,'does not match'),
+                                    ((200,partial_digest,partial),partial_digest,'Incomplete image index'),
+                                    (valid,self.digest,None)):
+            with self.subTest(actual=actual,digest=digest),tempfile.TemporaryDirectory() as work:
+                root=Path(work)
+                (root/'metadata.json').write_text(json.dumps({'containerimage.digest':digest}))
+                summary=root/'summary'
+                with patch.object(build,'ghcr',side_effect=[self.token,self.missing,self.token,actual]) as registry, \
+                        patch.object(build,'run',return_value='revision') as run, \
+                        patch.dict(os.environ,GITHUB_STEP_SUMMARY=str(summary)),patch('builtins.print'):
+                    if error:
+                        self.assertRaisesRegex(SystemExit,error,build.publish,root/'context',b.VERSION,'test')
+                        self.assertFalse(summary.exists())
+                    else:
+                        build.publish(root/'context',b.VERSION,'test')
+                        self.assertIn(self.digest,summary.read_text())
+                    self.assertIn('--push',run.call_args.args)
+                    for request in registry.call_args_list[1::2]:
+                        self.assertEqual(request.args[0],'/v2/alekshas/lampa-vault/manifests/'+b.VERSION)
 
 class Test(unittest.TestCase):
     def setUp(self):
