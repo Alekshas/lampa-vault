@@ -1,3 +1,4 @@
+const instrument=require('./harness');
 // Real plugin and HTTP backend. Stub only the Lampa shell, media catalog and network failures.
 const vm=require('node:vm'), assert=require('node:assert/strict');
 const [server,client]=process.argv.slice(2);
@@ -42,7 +43,7 @@ function device(source,mem=empty(),opts={}){
     }
     const document={hidden:false,addEventListener(k,f){(dom[k]??=[]).push(f)},
         createElement(){return {lastElementChild:{},setAttribute(k,v){this[k]=v}}}};
-    vm.runInNewContext(source.replace('    boot();','    boot();expose({feedCount,episodeCount,updateLibrary});'),{
+    vm.runInNewContext(instrument(source,'expose({feedCount,episodeCount,updateLibrary});'),{
         window:{Lampa:L,appready:true,jQuery:()=>({each(){}})},location:new URL(client),document,
         setInterval(fn){tick=fn},setTimeout(fn){timers.push(fn);return 1},XMLHttpRequest:Wire,expose(x){api=x}
     });

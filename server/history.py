@@ -1,0 +1,228 @@
+"""SQLite persistence for per-file progress, season overrides and the local Lampa profile."""
+import json, re, sqlite3, time
+from contextlib import closing
+from errors import Conflict, check
+
+
+def init_history(path, sync_origin):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute("""CREATE TABLE IF NOT EXISTS progress(
+            rev INTEGER PRIMARY KEY AUTOINCREMENT, torrent TEXT NOT NULL, file INTEGER NOT NULL,
+            seconds INTEGER NOT NULL, duration INTEGER NOT NULL, percent INTEGER NOT NULL,
+            UNIQUE(torrent,file))""")
+
+        # A manual edit invalidates all older sessions, even after later playback.
+        # Keep the beta.1 progress table intact for rollback.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_changes'").fetchone():
+            db.execute("""CREATE TABLE manual_changes(
+                torrent TEXT NOT NULL, file INTEGER NOT NULL, rev INTEGER NOT NULL,
+                PRIMARY KEY(torrent,file))""")
+            # Old rows don't distinguish a reset from playback. Start each
+            # file at its existing revision without changing playback order.
+            db.execute('INSERT INTO manual_changes SELECT torrent,file,rev FROM progress')
+        db.execute('CREATE TABLE IF NOT EXISTS imports(id INTEGER PRIMARY KEY)')
+        db.execute("""CREATE TABLE IF NOT EXISTS seasons(
+            torrent TEXT PRIMARY KEY, number INTEGER NOT NULL)""")
+        if sync_origin:
+            db.execute("""CREATE TABLE IF NOT EXISTS home_sync(
+                rev INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL UNIQUE,
+                changed INTEGER NOT NULL, payload TEXT)""")
+
+# One local Lampa profile. This table never addresses qBittorrent files or
+# modifies their playback history. A NULL payload remembers a removed bookmark.
+HOME_KEY = re.compile(r'(time|history|like|book|wath|mark):([1-9][0-9]{0,13})')
+HOME_MARKS = ('look','viewed','scheduled','continued','thrown')
+HOME_BATCH = 100
+
+
+def home_payload(kind, item_id, value, changed):
+    if value is None:
+        check(kind!='time')
+        return None
+    check(isinstance(value,dict))
+    if kind=='time':
+        s, length, pct = (value.get(k) for k in ('time','duration','percent'))
+        check(all(type(n) is int and 0<=n<=604800 for n in (s,length)))
+        check(type(pct) in (int,float) and 0<=pct<=100 and (not length or s<=length))
+        clean = dict(time=s,duration=length,percent=pct,updated=changed)
+        card = value.get('card')
+        if isinstance(card,str) and re.fullmatch('[a-z0-9_]{1,64}',card):
+            clean['card'] = card
+            for key in ('season','episode'):
+                n = value.get(key)
+                if type(n) is int and 0<=n<=9999:
+                    clean[key] = n
+    else:
+        check(value.get('source') in ('cub','tmdb'))
+        clean = dict(id=int(item_id),source=value['source'])
+        if kind=='mark':
+            check(value.get('mark') in HOME_MARKS)
+            clean['mark'] = value['mark']
+        for field in ('title','original_title','name','original_name','original_language','overview'):
+            text = value.get(field)
+            if isinstance(text,str) and text:
+                clean[field] = re.sub(r'[<>\x00-\x1f]', ' ', text[:1200 if field=='overview' else 240])
+        check(clean.get('title') or clean.get('name'))
+        for field,pattern in (('poster_path',r'/[\w-]{1,128}\.(?:jpg|jpeg|png|webp)'),
+                              ('backdrop_path',r'/[\w-]{1,128}\.(?:jpg|jpeg|png|webp)'),
+                              ('release_date',r'[0-9-]{4,10}'), ('first_air_date',r'[0-9-]{4,10}')):
+            text = value.get(field)
+            if isinstance(text,str) and re.fullmatch(pattern,text):
+                clean[field] = text
+        rating = value.get('vote_average')
+        if type(rating) in (float,int) and 0<=rating<=10:
+            clean['vote_average'] = rating
+        genres = value.get('genre_ids')
+        if isinstance(genres,list):
+            clean['genre_ids'] = [n for n in genres[:32] if type(n) is int and 0<n<1000000]
+    return json.dumps(clean,ensure_ascii=False,separators=(',',':'))
+
+
+def home_sync(path, d):
+    since, changes, seed = d.get('since'), d.get('changes'), d.get('seed',False)
+    check(type(since) is int and 0<=since<2**53 and type(seed) is bool)
+    check(isinstance(changes,list) and len(changes)<=HOME_BATCH)
+    now = time.time_ns()//1000000
+    batch = []
+    for event in changes:
+        check(isinstance(event,dict) and isinstance(event.get('key'),str) and 'value' in event)
+        key, stamp = event['key'], event.get('at')
+        match = HOME_KEY.fullmatch(key)
+        check(match and type(stamp) is int and 0<=stamp<2**53)
+        check(not seed or event['value'] is not None)
+        # A first import has no bookmark timestamps. Never infer a removal
+        # from a missing item or resurrect a previously deleted bookmark.
+        if seed and match[1]!='time':
+            stamp = 0
+        stamp = min(stamp,now)
+        batch.append((key,stamp,home_payload(match[1], match[2], event['value'], stamp)))
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('BEGIN IMMEDIATE' if batch else 'BEGIN')
+        top = db.execute('SELECT COALESCE(MAX(rev),0) FROM home_sync').fetchone()[0]
+        if since>top:
+            return dict(reset=True)
+        corrections = []
+        for key, stamp, payload in batch:
+            old = db.execute('SELECT rev,changed,payload FROM home_sync WHERE item=?',(key,)).fetchone()
+            if old and stamp<=old[1]:
+                # The client may have skipped this revision while a local edit was queued.
+                if not seed and old[0]<=since and payload!=old[2]:
+                    corrections.append([key,json.loads(old[2]) if old[2] else None])
+                continue
+            db.execute('INSERT OR REPLACE INTO home_sync(item,changed,payload) VALUES(?,?,?)',
+                       (key,stamp,payload))
+        if seed:
+            return dict(now=now)
+        rows = db.execute('SELECT rev,item,payload FROM home_sync WHERE rev>? ORDER BY rev LIMIT ?',
+                          (since,HOME_BATCH+1)).fetchall()
+    more = len(rows)>HOME_BATCH
+    rows = rows[:HOME_BATCH]
+    items = [[key,json.loads(data) if data else None] for _,key,data in rows]
+    return dict(now=now,since=rows[-1][0] if rows else since,more=more,items=corrections+items)
+
+
+def season_number(path, h):
+    if path.is_file():
+        with closing(sqlite3.connect(path)) as db:
+            row = db.execute('SELECT number FROM seasons WHERE torrent=?',(h,)).fetchone()
+            if row:
+                return row[0]
+
+
+def history(path, h):
+    if not path.is_file():
+        return {}
+    with closing(sqlite3.connect(path)) as db:
+        return {str(i):dict(rev=r,time=s,duration=d,percent=p) for i,r,s,d,p in db.execute(
+            'SELECT file,rev,seconds,duration,percent FROM progress WHERE torrent=?',(h,))}
+
+
+def library_metadata(path, hashes, summary=False):
+    """Read seasons and positions together. Release SQLite before querying qBittorrent."""
+    data = {h: dict(historyRev=0) if summary else dict(historyRev=0, history={}, season=None) for h in hashes}
+    if not data or not path.is_file():
+        return data
+    keys = list(data)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute('BEGIN')
+        for offset in range(0, len(keys), 400):
+            batch = keys[offset:offset+400]
+            where = ' WHERE torrent IN (' + ','.join('?' for _ in batch) + ')'
+            if summary:
+                for h, rev in db.execute('SELECT torrent,MAX(rev) FROM progress' + where + ' GROUP BY torrent', batch):
+                    data[h]['historyRev'] = rev
+                continue
+            for h, n in db.execute('SELECT torrent,number FROM seasons' + where, batch):
+                data[h]['season'] = n
+            for h, i, r, s, d, p in db.execute(
+                    'SELECT torrent,file,rev,seconds,duration,percent FROM progress' + where, batch):
+                data[h]['historyRev'] = max(data[h]['historyRev'], r)
+                data[h]['history'][str(i)] = dict(rev=r, time=s, duration=d, percent=p)
+    return data
+
+
+def manual_revision(db, h, i):
+    row = db.execute('SELECT rev FROM manual_changes WHERE torrent=? AND file=?',(h,i)).fetchone()
+    return row[0] if row else 0
+
+
+def save(path, h, i, rev, d, report, zidoo, tag):
+    s, length, pct = d.get('time'), d.get('duration'), d.get('percent')
+    check(all(type(x) is int and 0<=x<=604800 for x in (s,length,pct)))
+    check(pct<=100 and (not length or s<=length))
+    if d.get('action')=='reset':
+        check(s==length==pct==0)
+    else:
+        check(d.get('action') in ('save','import','done') and (s or pct))
+        if d['action']=='done':
+            check(pct==100)
+        if d['action']=='import':
+            check(rev==0)
+        if length and s:
+            pct = max(1,round(100*s/length)) if pct!=100 else 100
+    # Android reports the final time on return. Another player's newer
+    # checkpoint must not discard this exit, even if the viewer rewound.
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        old = db.execute('SELECT rev FROM progress WHERE torrent=? AND file=?',(h,i)).fetchone()
+        current = old[0] if old else 0
+        # A replay after a disconnect might predate another player's exit or
+        # repeat a committed request whose response was lost.
+        if current!=rev and not (report is not None and not report.get('retry') and manual_revision(db,h,i)<=rev<current):
+            raise Conflict('Прогресс изменился на другом устройстве. Откройте список заново.')
+        new = db.execute('INSERT OR REPLACE INTO progress(torrent,file,seconds,duration,percent) VALUES(?,?,?,?,?)',
+                         (h,i,s,length,pct)).lastrowid
+        if not zidoo and report is None:
+            db.execute('INSERT OR REPLACE INTO manual_changes VALUES(?,?,?)',(h,i,new))
+    print('NAS progress',d['action'],'file',i,'time',s,'duration',length,'percent',pct,tag,flush=True)
+    return dict(rev=new,time=s,duration=length,percent=pct)
+
+
+def assign(path, h, n):
+    with closing(sqlite3.connect(path)) as db, db:
+        if n == -1:
+            db.execute('DELETE FROM seasons WHERE torrent=?',(h,))
+        else:
+            db.execute('INSERT OR REPLACE INTO seasons VALUES (?,?)',(h,n))
+
+
+def checkpoint(path, h, i, sample, previous_rev, paused_rev, final):
+    """Return the revision to write or the reason this sample must be skipped."""
+    with closing(sqlite3.connect(path)) as db:
+        row = db.execute('SELECT rev,seconds,duration FROM progress WHERE torrent=? AND file=?',
+                         (h,i)).fetchone()
+        rev = row[0] if row else 0
+        if final and paused_rev is not None and rev != paused_rev:
+            # Another player returned while the Zidoo picture was frozen.
+            return rev, 'conflict'
+        if rev != previous_rev:
+            if manual_revision(db,h,i) > previous_rev:
+                return rev, 'conflict'
+            if not final:
+                return rev, 'tracking'
+        if row and row[1:] == sample and (not final or
+                db.execute('SELECT MAX(rev) FROM progress').fetchone()[0] == rev):
+            return rev, 'tracking'
+    return rev, None

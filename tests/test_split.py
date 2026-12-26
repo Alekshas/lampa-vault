@@ -73,7 +73,7 @@ ThreadingHTTPServer(('0.0.0.0',9118),Handler).serve_forever()
 """
 
 SEED = """
-import os,sqlite3,backend as b
+import os,sqlite3,downloads as b
 b.init_history()
 h='ba'*20
 with sqlite3.connect(b.DB) as db:

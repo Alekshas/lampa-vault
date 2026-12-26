@@ -1,3 +1,4 @@
+const instrument=require('./harness');
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const [server,client,hash]=process.argv.slice(2);
 assert.match(server,/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -41,7 +42,7 @@ async function session(source,model,origin=client,link={}){
   if(link.mem)L.Storage={get:(k,def)=>link.mem[k]??(def==='[]'?[]:def==='{}'?{}:def),
     set:(k,v)=>link.mem[k]=structuredClone(v)};
   function XMLHttpRequest(){return new Wire(origin,link)}
-  vm.runInNewContext(source.replace('    boot();','    boot();expose({call,playSelection,seasonQueue,seasonGroups});'),
+  vm.runInNewContext(instrument(source,'expose({call,playSelection,seasonQueue,seasonGroups});'),
     {window,document:{addEventListener(){}},XMLHttpRequest,location:new URL(origin),setInterval(){},expose(v){api=v}});
   await settle();
   const t=await new Promise((ok,fail)=>api.call('files',{hash},ok,fail));

@@ -9,7 +9,7 @@ import tempfile
 from contextlib import closing
 from unittest.mock import patch
 
-import backend as b
+import downloads as b
 from start import preserve_history
 
 
@@ -79,7 +79,7 @@ def check_stack():
     assert rollback['volumes']['lampac_home']==current['volumes']['lampac_home']
     assert any(v['source']=='lampa_history_v2' and v['target']=='/state' for v in restore['volumes'])
     subprocess.run([sys.executable,'-B','-c',"""
-import start,backend as b
+import start,downloads as b
 assert not b.PREVIEW and b.PASSWORD=='example'
 assert b.WEB_HOST=='192.168.10.20:9121'
 assert b.ORIGINS=={'http://192.168.10.20:9118','http://192.168.10.20:9121'}

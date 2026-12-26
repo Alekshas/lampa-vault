@@ -6,13 +6,24 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT=Path(__file__).resolve().parent
-PUBLIC=('Dockerfile','.dockerignore','VERSION','backend.py','plugin.js','nginx.conf','start.py')
+RUNTIME=('VERSION','container/start.py','container/nginx.conf','server/backend.py','server/downloads.py','server/history.py',
+         'server/zidoo.py','server/qbittorrent.py','server/settings.py','server/errors.py')
+PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.js','client/library.js',
+                'client/calendar.js','client/episodes.js','client/playback.js','client/files.js',
+                'client/downloads.js','client/sync.js','client/styles.css')
+TESTS=('test.py','test_main.py','test_chain.py','test_sync.py','test_split.py','smoke.py',
+       'harness.js','test.js','test_chain.js','test_sync.js',
+       'fixtures/lampac.yml','fixtures/lampac-beta2.yml','fixtures/lampac-restore.yml')
+DEPLOY=('deploy/compose.yml','deploy/portainer/START.txt','deploy/portainer/HELP.txt',
+        'deploy/portainer/portainer.env.example')
 PLATFORMS=('linux/amd64','linux/arm64')
 REPOSITORY='alekshas/lampa-vault'
 IMAGE='ghcr.io/'+REPOSITORY
@@ -21,7 +32,7 @@ VERSION_PATTERN=r'[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?'
 def prepare_release(version, root=ROOT):
     """Keep the checked-in stacks usable as-is and package only the public kit."""
     updates={}
-    for path in (root/'deploy/compose.yml',root/'fixtures/lampac.yml'):
+    for path in (root/'deploy/compose.yml',root/'tests/fixtures/lampac.yml'):
         pattern=r'(?m)^    image: '+re.escape(IMAGE)+':'+VERSION_PATTERN+'$'
         updates[path],count=re.subn(pattern,'    image: '+IMAGE+':'+version,path.read_text())
         if count!=1:
@@ -48,18 +59,43 @@ def prepare_release(version, root=ROOT):
         archive.replace(target)
     return target
 
+def source_file(source, name):
+    """Reject symlinks in the source root, subdirectories and file itself."""
+    path=source
+    for part in Path(name).parts:
+        if path.is_symlink():
+            raise SystemExit('Invalid build input: '+name)
+        path=path/part
+    if path.is_symlink() or not path.is_file():
+        raise SystemExit('Invalid build input: '+name)
+    return path
+
 def stage(folder, source=ROOT):
     for name in PUBLIC:
-        src=source/name
-        if not src.is_file() or src.is_symlink():
-            raise SystemExit('Invalid build input: '+name)
-        data=src.read_bytes()
-        if re.search(rb'192\.168\.|172\.16\.|/Users/|/mnt/tank/|/home/user/|[a-f0-9]{40}|-----BEGIN .*PRIVATE KEY|dckr_pat_',data):
+        data=source_file(source,name).read_bytes()
+        scan=data
+        if name=='Dockerfile':
+            # Only the pinned base image may carry a long hexadecimal value.
+            scan=re.sub(rb'\AFROM python:3\.13-alpine@sha256:[a-f0-9]{64} AS base\n',b'',data)
+        if re.search(rb'192\.168\.|172\.16\.|/Users/|/mnt/tank/|/home/user/|[a-f0-9]{40}|-----BEGIN .*PRIVATE KEY|dckr_pat_',scan):
             raise SystemExit('Review private data before publishing: '+name)
+        (folder/name).parent.mkdir(parents=True,exist_ok=True)
         (folder/name).write_bytes(data)
 
-def run(*cmd):
-    result=subprocess.run(cmd,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+def prepare_work(work, context, source=ROOT):
+    """Run tests against the same flat /app layout and client bundle as Docker."""
+    work.mkdir()
+    for name in RUNTIME:
+        shutil.copyfile(context/name,work/Path(name).name)
+    assemble=runpy.run_path(str(context/'container/bundle.py'))['assemble']
+    (work/'plugin.js').write_text(assemble(context/'client'))
+    for name in TESTS+DEPLOY:
+        src=source_file(source,name if name in DEPLOY else 'tests/'+name)
+        (work/name).parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(src,work/name)
+
+def run(*cmd, cwd=ROOT, env=None):
+    result=subprocess.run(cmd,cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
     if result.returncode:
         print('\n'.join(result.stdout.splitlines()[-42:]),flush=True)
         sys.exit(result.returncode)
@@ -156,7 +192,7 @@ def main():
                                or (event=='workflow_dispatch' and ref=='refs/heads/main'))):
         parser.error('Publish from the GitHub Actions workflow after verification')
     source=ROOT/'release-source' if args.push else ROOT
-    version=(source/'VERSION').read_text().strip()
+    version=source_file(source,'VERSION').read_text().strip()
     if not re.fullmatch(VERSION_PATTERN,version):
         raise SystemExit('Expected a release or beta version')
     if args.tag is not None:
@@ -171,15 +207,19 @@ def main():
         if args.push:
             publish(folder,version,args.builder)
             return
+        work=Path(name)/'work'
+        prepare_work(work,folder)
+        def run_test(*args):
+            return run(sys.executable,'-B',*args,cwd=work,env=dict(os.environ,PYTHONPATH=str(ROOT)))
         print('Проверяю плагин, API и Compose',version,flush=True)
-        tests=run(sys.executable,'-B','test.py','-v')
+        tests=run_test('test.py','-v')
         print(next(line for line in tests.splitlines() if line.startswith('Ran ')),'+ JS OK',flush=True)
         for test in ('test_main.py','test_chain.py','test_sync.py'):
-            print('\n'.join(line for line in run(sys.executable,'-B',test).splitlines()
+            print('\n'.join(line for line in run_test(test).splitlines()
                             if line.startswith('PASS ')),flush=True)
         if not args.local:
             return
-        if any((ROOT/n).read_bytes()!=(folder/n).read_bytes() for n in PUBLIC):
+        if any(source_file(ROOT,n).read_bytes()!=(folder/n).read_bytes() for n in PUBLIC):
             raise SystemExit('Build inputs changed during tests')
         local='lampa-vault-test:'+version
         print('Локальная сборка и проверка контейнера без доступа к сети',flush=True)
@@ -189,9 +229,9 @@ def main():
                '--volume','/state','-e','NAS_HOST=127.0.0.1:9121','-e','NAS_SUBNET=127.0.0.0/8',
                '-e','NAS_GATEWAY=127.0.0.1','-e','EXTRA_ORIGINS=http://127.0.0.1:9118',
                '--entrypoint','python',local,'-B','-u','-c']
-        run(*flags,(ROOT/'smoke.py').read_text())
+        run(*flags,(work/'smoke.py').read_text())
         print('CONTAINER OK',local,flush=True)
-        print(run(sys.executable,'-B','test_split.py').strip(),flush=True)
+        print(run_test('test_split.py').strip(),flush=True)
 
 if __name__=='__main__':
     main()

@@ -6,7 +6,8 @@ import threading
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import unquote
-import backend as b
+import backend as api
+import downloads as b
 
 def main():
     key='ba'*20
@@ -36,8 +37,7 @@ def main():
             return status
         return {'status':200}
     # Drive real tracker observations between client requests, without timing sleeps.
-    tracker=b.ZidooTracker()
-    class FixtureHandler(b.Handler):
+    class FixtureHandler(api.Handler):
         def do_GET(self):
             nonlocal status
             if self.path=='/fixture/playing':
@@ -56,7 +56,7 @@ def main():
             else:
                 return super().do_GET()
             self.reply(dict(ok=True))
-    with tempfile.TemporaryDirectory() as tmp,b.ThreadingHTTPServer(('127.0.0.1',0),FixtureHandler) as http:
+    with tempfile.TemporaryDirectory() as tmp,api.ThreadingHTTPServer(('127.0.0.1',0),FixtureHandler) as http:
         host='127.0.0.1:'+str(http.server_port)
         root=Path(tmp).resolve()
         (root/key).mkdir()
@@ -65,8 +65,9 @@ def main():
         with patch.multiple(b,PREVIEW=True,ROOT=root,DB=root/'v2.sqlite3',
                 WEB_HOST=host,LAMPA_ORIGIN='http://'+host,ORIGINS={client,'http://'+host},
                 ZIDOO_HOST='10.0.0.5',ZIDOO_SMB_ROOT=base,ZIDOO_STATE='idle',zidoo_request=zidoo,
-                ACTIVE_TRACKER=tracker,q=catalog):
+                ACTIVE_TRACKER=None,q=catalog):
             b.init_history()
+            tracker=b.ACTIVE_TRACKER=b.new_tracker()
             threading.Thread(target=http.serve_forever,args=(.01,),daemon=True).start()
             try:
                 subprocess.run(['node','test_chain.js','http://'+host,client,key],check=True,timeout=12,
@@ -82,7 +83,7 @@ def main():
             assert saved['5']['time']==saved['5']['duration']==1440 and saved['5']['percent']==100
             assert saved['6']['time']==73 and saved['6']['rev']>saved['5']['rev']
             print('PASS web stream authorization, resume, rewind, Android exits and E06 -> E07 callbacks')
-            watch=b.ZidooTracker()
+            watch=b.new_tracker()
             # Use two untouched files so the web completion cannot mask a failed SMB save.
             watch.observe(point(7,1439000))
             watch.observe(point(8,702000))

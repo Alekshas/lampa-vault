@@ -11,12 +11,13 @@ from unittest.mock import patch
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
-import backend as b
+import backend as api
+import downloads as b
 
 
 def main():
     client = 'http://client.test'
-    with tempfile.TemporaryDirectory() as folder, b.ThreadingHTTPServer(('127.0.0.1', 0), b.Handler) as http:
+    with tempfile.TemporaryDirectory() as folder, api.ThreadingHTTPServer(('127.0.0.1', 0), api.Handler) as http:
         host = '127.0.0.1:' + str(http.server_port)
         url = 'http://' + host
         db = Path(folder) / 'history.sqlite3'

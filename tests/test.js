@@ -1,3 +1,4 @@
+const instrument=require('./harness');
 const assert=require('node:assert/strict'), vm=require('vm'), fs=require('fs');
 let hooks={},sidebar,select,requests=[],play,chosen=false,fixture;
 const hash='ab'.repeat(20);
@@ -121,7 +122,7 @@ function mockElements(created){
     }
     const win={Lampa:app,jQuery:s=>typeof s==='string' && s.startsWith('<div')?new El(s):$mock(),appready:true};
     const head={textContent:'',appendChild(s){this.textContent+=s.textContent},querySelector(){return null}};
-    vm.runInNewContext(js.replace('    boot();','    boot();expose({catalog,libraryTitle,updateLibrary});'),{window:win,
+    vm.runInNewContext(instrument(js,'expose({catalog,libraryTitle,updateLibrary});'),{window:win,
         document:{addEventListener(){},querySelector:()=>head,createElement:()=>({})},location:{},XMLHttpRequest:Http,setInterval(){},setTimeout,clearTimeout,expose:x=>api=x});
     const list={free:10*gb,pendingBytes:6*gb,items:rows};
     api.updateLibrary(list);
@@ -200,7 +201,7 @@ assert.equal(format('Show.S02E10.1080p.mkv','ln-tv-223','Show'),'Сезон 2 ·
 assert.equal(format('03.mkv','ln-tv-223','Show/Season 2'),'Сезон 2 · Серия 3');
 assert.equal(format('01. Film.mp4','ln-movie-223','Show'),'01. Film.mp4');
 let testApi;
-vm.runInNewContext(f.replace('    boot();','    boot();testApi({readBudget,releaseStatus,selectionMessage,retryLabel,spoilerMask,leadResume,torrentLabel,seasonGroups,seasonQueue,playReady,cardActions,summary,continuation,manageHistory,oldProgress,shortStatus,enterTask,directMovie,downloads,details,setCache:function(a){cache=a;}});'),{window:{Lampa:L,jQuery:$mock,appready:true},document:{addEventListener(){}},location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,setInterval(){},setTimeout,clearTimeout,testApi:v=>testApi=v});
+vm.runInNewContext(instrument(f,'testApi({readBudget,releaseStatus,selectionMessage,retryLabel,spoilerMask,leadResume,torrentLabel,seasonGroups,seasonQueue,playReady,cardActions,summary,continuation,manageHistory,oldProgress,shortStatus,enterTask,directMovie,downloads,details,setCache:function(a){cache=a;}});'),{window:{Lampa:L,jQuery:$mock,appready:true},document:{addEventListener(){}},location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,setInterval(){},setTimeout,clearTimeout,testApi:v=>testApi=v});
 const draft={hash,key:'ln-movie-1',pick:true,name:'Test',progress:0,state:'stoppedDL'};
 const series={hash,key:'ln-tv-123',pick:false,progress:.4,ready:3,total:11,state:'downloading'};
 const movie={hash,key:'ln-movie-2',pick:false,progress:1,ready:1,total:1,files:[{video:true,url:'ok',progress:1,priority:1}]};
@@ -468,7 +469,7 @@ console.log('Android Timeline.update: exact file, one subscription, no echo, ord
 // An older client can return from ViMu with a changed local position but no listener.
 let domEvents={},doc={hidden:false,addEventListener(k,fn){domEvents[k]=fn}},oldApi;
 delete L.Timeline.listener;
-vm.runInNewContext(f.replace('    boot();','    boot();exportApi({details});'),{window:{Lampa:L,jQuery:$mock,appready:true},document:doc,location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,setInterval(){},setTimeout(fn){fn()},clearTimeout,exportApi:v=>oldApi=v});
+vm.runInNewContext(instrument(f,'exportApi({details});'),{window:{Lampa:L,jQuery:$mock,appready:true},document:doc,location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,setInterval(){},setTimeout(fn){fn()},clearTimeout,exportApi:v=>oldApi=v});
 local={};
 oldApi.details(hash,'content',series.key,false,false,20);
 assert.equal(lastEvent().listener,false);
@@ -494,7 +495,7 @@ console.log('Visibility fallback for older players OK');
         L.Timeline={listener:{follow:(n,fn)=>update=fn},
             view:hash=>({hash,time:0,duration:0,percent:0,...roads[hash]}),
             update(p){roads[p.hash]=p;update({data:{hash:p.hash,road:p}})}};
-        vm.runInNewContext(f.replace('    boot();','    boot();exportApi({details});'),
+        vm.runInNewContext(instrument(f,'exportApi({details});'),
             {window:{Lampa:L,jQuery:$mock,appready:true,navigator:{userAgent:'Android Xiaomi'}},document:doc,
              location:{protocol:'http:',host:'192.168.10.20:9118'},XMLHttpRequest:X,
              setInterval(){},setTimeout(fn){timers.push(fn)},clearTimeout,exportApi:v=>api=v});
@@ -784,7 +785,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     }
     const win={Lampa:ui,jQuery:$mock,appready:true,navigator:{userAgent:'Android Xiaomi Mi Box'},
         localStorage:{getItem:k=>device[k]}};
-    vm.runInNewContext(f.replace('    boot();','    boot();expose({playReady,useSmb});'),{window:win,
+    vm.runInNewContext(instrument(f,'expose({playReady,useSmb});'),{window:win,
         document:{addEventListener(){}},location:{},XMLHttpRequest:Wire,setInterval(){},setTimeout,clearTimeout,expose:x=>api=x});
     const task={...one,zidoo:false};
     const group=testApi.seasonGroups([task])[0], q=testApi.seasonQueue(group,group.items[5].best,'Show');
@@ -929,7 +930,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     win={Lampa:l,jQuery:html=>new El(html),appready:true,localStorage:{getItem:k=>prefs[k],setItem:(k,v)=>prefs[k]=v},
         addEventListener:(e,fn)=>{if(e==='resize')resize=fn},removeEventListener:(e,fn)=>{if(e==='resize'&&fn===resize)resize=null}};
     function runView(f){
-    vm.runInNewContext(f.replace('    boot();','    boot();expose(openSeasons,details);L.reload=function(){refresh()};'),{window:win,document:{body:{contains:()=>true},documentElement:{style:{setProperty:(name,color)=>accent[name]=color}},addEventListener(){},removeEventListener(){}},location:{protocol:'http:',host:'nas.test'},XMLHttpRequest:Req,setInterval(){},
+    vm.runInNewContext(instrument(f,'expose(openSeasons,details);L.reload=function(){refresh()};'),{window:win,document:{body:{contains:()=>true},documentElement:{style:{setProperty:(name,color)=>accent[name]=color}},addEventListener(){},removeEventListener(){}},location:{protocol:'http:',host:'nas.test'},XMLHttpRequest:Req,setInterval(){},
         Date:class extends Date{static now(){return now}},
         setTimeout(fn,ms){if(ms===120000){deadline=fn;return 2}timer=fn;return 1},
         clearTimeout(id){if(id===2)deadline=null;else timer=null},expose:(fn,d)=>{open=fn;openDetails=d}});
@@ -1304,7 +1305,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
         if(s.includes('ln-air'))return notice;
         return {each(fn){if(s==='.card')fn.call(element);if(s==='.ln-badge')fn.call(badge)}};
     }
-    vm.runInNewContext(f.replace('    boot();','    boot();expose({updateLibrary,cardActions,seasonInfo,seasonPlan,useHints,airDate,seasonData,listedSeasons,splitSeasonInfo});'),
+    vm.runInNewContext(instrument(f,'expose({updateLibrary,cardActions,seasonInfo,seasonPlan,useHints,airDate,seasonData,listedSeasons,splitSeasonInfo});'),
         {window:{Lampa:mock,jQuery:jq},document:doc,location:{},setTimeout,clearTimeout,expose:x=>api=x});
     const task=(h,numbers)=>({key:tv,hash:h,total:numbers.length,ready:numbers.length,progress:1,
         tracks:numbers.map((n,id)=>({name:'S03E'+n+'.mkv',id,ready:true}))});
@@ -1436,8 +1437,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
 {
     const origin='http://client.test', base='http://stream.test:8090/ts', queue=[];
     let api,played,failed,box;
-    const js=f.replace('/*NAS_V2_CONFIG*/null',JSON.stringify({server:origin,origins:[origin],torrServerUrl:base}))
-        .replace('    boot();','    L=window.Lampa;expose(prepareOnline);');
+    const js=instrument(f.replace('/*NAS_V2_CONFIG*/null',JSON.stringify({server:origin,origins:[origin],torrServerUrl:base})),'L=window.Lampa;expose(prepareOnline);',true);
     class Http{
         open(method,url){this.url=url;this.headers={};}
         setRequestHeader(k,v){this.headers[k]=v;}
@@ -1482,7 +1482,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
         setRequestHeader(){}
         send(){
             this.status=200;
-            this.responseText=JSON.stringify(this.url.endsWith('/status')?{version:fs.readFileSync('VERSION','utf8').trim(),zidoo:'idle',interval:10,catalog:'1.5.6'}:{items:[]});
+            this.responseText=JSON.stringify(this.url.endsWith('/status')?{version:fs.readFileSync('VERSION','utf8').trim(),zidoo:'idle',interval:10,catalog:'qBittorrent'}:{items:[]});
             this.onload();
         }
     }
@@ -1491,7 +1491,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
         Select:{show(next){modal=next}}},appready:true,jQuery:$mock,
         localStorage:{getItem:k=>prefs[k],setItem:(k,v)=>prefs[k]=v}};
     function boot(win,host){
-        vm.runInNewContext(js.replace('    boot();','    boot();expose({seasonQueue,seasonGroups,useSmb});'),{window:win,
+        vm.runInNewContext(instrument(js,'expose({seasonQueue,seasonGroups,useSmb});'),{window:win,
             document:{addEventListener(){}},location:{protocol:'http:',host},XMLHttpRequest:Remote,setInterval(){},expose(v){api=v}});
     }
     boot({...w,__lampaNAS1:true},'client.test');

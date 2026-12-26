@@ -33,7 +33,7 @@ def preserve_history(path):
         print('NAS history snapshot ready',flush=True)
 
 def nginx_config():
-    from backend import WEB_HOST, ORIGINS
+    from settings import WEB_HOST, ORIGINS
     config=Path('nginx.conf').read_text()
     params=dict(NAS_HOST=WEB_HOST,
                 NAS_SUBNET=str(ipaddress.IPv4Network(os.environ['NAS_SUBNET'])),
@@ -62,7 +62,7 @@ def main():
     subprocess.run(nginx+['-t'],check=True)
     if '--check' in sys.argv:
         return 0
-    from backend import DB, REQUIRE_HISTORY
+    from settings import DB, REQUIRE_HISTORY
     if REQUIRE_HISTORY:
         preserve_history(DB)
     children=[]
