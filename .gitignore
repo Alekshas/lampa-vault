@@ -2,6 +2,7 @@
 # Opt in new source paths explicitly. Never add a filled-in env file.
 /*
 !/.gitignore
+!/AGENTS.md
 !/.dockerignore
 !/Dockerfile
 !/README.md
