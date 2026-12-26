@@ -1,0 +1,56 @@
+# Synthetic Docker Compose fixture for local checks only. Do not deploy.
+# Restore 9118 with the existing V2 history, without Watchtower.
+services:
+  lampac:
+    image: immisterio/lampac:latest
+    pull_policy: never
+    restart: always
+    expose:
+      - "9118"
+    volumes:
+      - /srv/example/lampac:/opt/lampac/
+      - lampac_home:/home
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
+  lampa-web:
+    image: alekshas/lampa-nas:2.0.0-beta.2
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    restart: unless-stopped
+    user: "1000:1000"
+    depends_on: [lampac]
+    environment:
+      NAS_HOST: "192.168.10.20:9118"
+      NAS_SUBNET: "192.168.10.0/24"
+      NAS_GATEWAY: "172.30.0.1"
+      PREVIEW: "0"
+      QBT_USER: "${QBT_USER:-admin}"
+      QBT_PASSWORD: "${QBT_PASSWORD:-}"
+      ZIDOO_HOST: "${LAMPA_ZIDOO_HOST-192.168.10.30}"
+      ZIDOO_SMB_ROOT: "/mnt/smb/192.168.10.20#data/torrents/lampa"
+      ZIDOO_INTERVAL: "10"
+      NAS_CARDS: '{}'
+      TZ: UTC
+    networks: [default, proxy]
+    ports:
+      - "192.168.10.20:9118:9120"
+    volumes:
+      - /srv/example/data/torrents/lampa:/data/torrents/lampa:ro
+      - lampa_history_v2:/state
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700,size=64m
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+
+volumes:
+  lampac_home: {}
+  lampa_history_v2:
+    external: true
+    name: lampac_lampa_history_v2
+
+networks:
+  proxy:
+    external: true

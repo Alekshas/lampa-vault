@@ -1,0 +1,92 @@
+# Lampa NAS для Portainer и существующего qBittorrent 5.x в домашней сети.
+# Создайте отдельный стек. Стеки ArrStack, Lampac и TorrServer менять не нужно.
+#
+# До запуска проверьте настройки qBittorrent в Portainer.
+#   1. В общей Docker-сети его WebUI должен быть доступен как http://qbittorrent:8080
+#      и принимать имя qbittorrent. Укажите имя этой сети в QBT_NETWORK.
+#   2. В контейнере qBittorrent должен быть доступен для записи /data/torrents/lampa.
+#      Создайте соответствующую папку на NAS. У пользователя 1000:1000 должно
+#      быть право читать её и проходить по подкаталогам. Укажите путь на NAS
+#      в MEDIA_DIR. Например, если /volume1/data подключён как /data, укажите
+#      /volume1/data/torrents/lampa. Папка для скачанного через плагин отдельная.
+#
+# Заполните в Portainer → Stack → Environment variables. Примеры условные.
+#   NAS_IP          локальный IPv4 самого NAS, например 192.168.10.20
+#   NAS_SUBNET      домашняя сеть в формате CIDR, например 192.168.10.0/24
+#   MEDIA_DIR       абсолютный путь к подготовленной папке на NAS
+#   LAMPA_ORIGIN    точный адрес доверенной страницы Lampa, включая http://
+#                   или https://, без пути и завершающего слеша
+#   QBT_PASSWORD    пароль WebUI qBittorrent, вводится только у получателя
+#   QBT_USER        логин WebUI, по умолчанию admin
+#   QBT_NETWORK     общая сеть с qBittorrent, по умолчанию proxy
+#   NAS_PORT        свободный порт NAS, по умолчанию 9121
+#   TORRSERVER_URL  необязательно, например http://192.168.10.20:8090
+#                   пусто — из Lampa, off — отключить просмотр до загрузки
+#                   виден клиентам, указывайте без пароля и параметров
+#
+# После Deploy откройте http://<NAS_IP>:9121/_nas/health в домашней сети.
+# В обычной Lampa → Настройки → Расширения → Добавить плагин укажите
+# http://<NAS_IP>:9121/lampa-nas.js и перезапустите Lampa. Адрес запуска
+# самой Lampa оставьте прежним. Если меняли NAS_PORT, замените 9121 в ссылках.
+# Если появилась карточка «Без названия», найдите её по ссылке lampa-nas.js,
+# нажмите «Изменить название» и введите Lampa NAS 2.0. В том же меню можно
+# отключить расширение. Изменения вступают в силу после перезапуска Lampa.
+# Откройте «Скачанные». На /_nas/health проверьте catalog=qBittorrent и
+# qbt_authenticated=true. Плеер берётся из настроек Lampa. При первой установке
+# 0 раздач нормально. В каталоге видны только загрузки Lampa NAS.
+#
+# Первый запуск запрещает менять загрузки. История просмотров сохраняется.
+# Для скачивания и удаления через плагин задайте NAS_PREVIEW=0, обновите стек
+# и перезапустите Lampa. В результатах поиска торрентов удерживайте ОК на
+# раздаче и выберите «Скачать на NAS». Поиск должен уже работать в самой Lampa.
+# У сервера нет персональной авторизации. Скрипты разрешённой страницы Lampa
+# получают доступ к API плагина, в полном режиме также к удалению его загрузок.
+# Разрешайте только доверенный адрес. Не используйте * и не открывайте порт
+# в интернет. Браузер или Android WebView может ограничить доступ к локальному HTTP.
+#
+# Без Lampac используйте magnet или доступные клиенту файлы .torrent.
+# Специальный обработчик NNM требует Lampac. На порту расширения
+# нет отдельной страницы Lampa, открывайте ссылку с /lampa-nas.js.
+# Для отката выключите расширение и остановите только этот стек. Сохраните том
+# history и каталог загрузок. Уже начатые загрузки продолжит qBittorrent.
+
+services:
+  lampa-nas:
+    image: alekshas/lampa-nas:2.0.0-beta.19
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      NAS_HOST: "${NAS_IP:?Set NAS_IP}:${NAS_PORT:-9121}"
+      NAS_SUBNET: "${NAS_SUBNET:?Set NAS_SUBNET}"
+      # Дополнительно к подсети разрешён только сам NAS.
+      NAS_GATEWAY: "${NAS_IP:?Set NAS_IP}"
+      EXTRA_ORIGINS: "${LAMPA_ORIGIN:?Set LAMPA_ORIGIN}"
+      TORRSERVER_URL: "${TORRSERVER_URL:-}"
+      PREVIEW: "${NAS_PREVIEW:-1}"
+      QBT_USER: "${QBT_USER:-admin}"
+      QBT_PASSWORD: "raw:${QBT_PASSWORD:?Set QBT_PASSWORD}"
+    networks: [downloads]
+    ports:
+      - "${NAS_IP:?Set NAS_IP}:${NAS_PORT:-9121}:9121"
+    volumes:
+      - type: bind
+        source: "${MEDIA_DIR:?Set MEDIA_DIR}"
+        target: /data/torrents/lampa
+        read_only: true
+        bind:
+          create_host_path: false
+      - history:/state
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700,size=64m
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+
+volumes:
+  history: {}
+networks:
+  downloads:
+    external: true
+    name: "${QBT_NETWORK:-proxy}"

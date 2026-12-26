@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!VERSION
+!plugin.js
+!backend.py
+!nginx.conf
+!start.py

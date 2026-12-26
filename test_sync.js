@@ -1,0 +1,170 @@
+// Real plugin and HTTP backend. Stub only the Lampa shell, media catalog and network failures.
+const vm=require('node:vm'), assert=require('node:assert/strict');
+const [server,client]=process.argv.slice(2);
+assert.match(server,/^http:\/\/127\.0\.0\.1:\d+$/);
+const slot='ln2_home_'+server;
+const later=()=>new Promise(resolve=>setTimeout(resolve,35));
+const card=id=>({id,title:'Demo '+id,source:'tmdb',url:'private',token:'private'});
+const empty=()=>({favorite:{card:[],history:[],like:[],book:[],wath:[]},file_view:{}});
+function device(source,mem=empty(),opts={}){
+    const events={},timers=[],pending=[],dom={},notices=[];
+    let tick,api;
+    const d={mem,notices,calls:0,...opts};
+    const L={
+        Menu:{addButton(){}},Activity:{all:()=>[]},Controller:{enabled:()=>({name:'content'})},
+        Listener:{follow(k,fn){events[k]=fn},send(k,e){if(events[k])events[k](e)}},
+        Storage:{get(k,def){return mem[k]??(def==='{}'?{}:def)},set(k,v){mem[k]=structuredClone(v)}},
+        Favorite:{full:()=>mem.favorite,read(quiet){assert.equal(quiet,true)}},
+        Timeline:{filename:()=>'file_view',read(){}},Noty:{show(s){notices.push(s)}},
+        Account:{Permit:{sync:!!opts.cloud}}
+    };
+    class Wire{
+        headers={Origin:client};
+        open(method,url){this.url=url}
+        setRequestHeader(k,v){this.headers[k]=v}
+        send(body){
+            if(this.url===server+'/_nas/list'){
+                this.status=200;this.responseText='{"items":[]}';return this.onload();
+            }
+            assert.equal(this.url,server+'/_nas/sync');
+            assert.ok(!body.includes('private'));
+            d.calls++;
+            if(d.offline)return this.onerror();
+            pending.push(fetch(this.url,{method:'POST',headers:this.headers,body}).then(async res=>{
+                this.status=res.status;this.responseText=await res.text();
+                assert.equal(res.headers.get('access-control-allow-origin'),client);
+                assert.equal(res.status,200,this.responseText);
+                if(d.drop){d.drop=false;return this.ontimeout()}
+                if(d.hold){d.hold=false;d.release=()=>this.onload();return}
+                this.onload();
+            }));
+        }
+    }
+    const document={hidden:false,addEventListener(k,f){(dom[k]??=[]).push(f)},
+        createElement(){return {lastElementChild:{},setAttribute(k,v){this[k]=v}}}};
+    vm.runInNewContext(source.replace('    boot();','    boot();expose({feedCount,episodeCount,updateLibrary});'),{
+        window:{Lampa:L,appready:true,jQuery:()=>({each(){}})},location:new URL(client),document,
+        setInterval(fn){tick=fn},setTimeout(fn){timers.push(fn);return 1},XMLHttpRequest:Wire,expose(x){api=x}
+    });
+    d.drain=async()=>{
+        for(let i=0;i<60;i++){
+            if(!timers.length && !pending.length)return;
+            timers.splice(0).forEach(fn=>fn());
+            await Promise.all(pending.splice(0));
+        }
+        assert.fail('Sync loop did not settle');
+    };
+    d.poll=()=>{tick();return d.drain()};
+    d.watch=(id,time)=>{
+        const road={time,duration:1000,percent:time/10,card:'tv_7',episode:id,season:3,updated:Date.now()};
+        mem.file_view[id]=road;
+        L.Listener.send('state:changed',{target:'timeline',reason:'update',data:{hash:id,road}});
+    };
+    d.change=(type,id,remove=false)=>{
+        const f=mem.favorite;
+        f[type]=(f[type]||[]).filter(n=>n!==id);
+        if(!remove){
+            if(!f.card.find(c=>c.id===id))f.card.push(card(id));
+            f[type].unshift(id);
+        }
+        L.Listener.send('state:changed',{target:'favorite',reason:'update',type,card:card(id),method:remove?'remove':'add'});
+    };
+    d.api=api;
+    d.visible=target=>dom.visible.forEach(fn=>fn({target}));
+    return d;
+}
+
+function feed(d){
+    const {updateLibrary,feedCount,episodeCount}=d.api;
+    const task=(hash,names)=>({key:'ln-tv-7',hash,name:'Demo',ready:names.length,
+        tracks:names.map((name,id)=>({name:name+'.mkv',id,ready:true}))});
+    const a=task('a',['S01E01','S01E02']), b=task('b',['S01E01','S02E02']);
+    b.tracks.push({id:3,name:'S01E03.mkv',ready:false});
+    updateLibrary({items:[a,b,{...task('c',['S01E04']),pick:true},{key:'ln-movie-7',hash:'d',ready:1}]});
+    assert.equal(feedCount('ln-tv-7'),3);
+    assert.equal(feedCount('ln-movie-7'),1);
+    assert.deepEqual([1,4,11,21,112].map(episodeCount),['1 серия','4 серии','11 серий','21 серия','112 серий']);
+    let mark;
+    const year={appendChild(el){mark=el;el.remove=()=>{mark=null}}};
+    const element={classList:{contains:s=>s==='card'},card_data:{id:7,name:'Demo'},
+        querySelector:s=>s==='.card__age'?year:s==='.ln-disk'?mark:null};
+    d.visible(element);
+    assert.equal(mark.lastElementChild.textContent,'3 серии');
+    assert.match(mark.innerHTML,/svg/);
+    element.card_data={id:7,title:'Film'};
+    d.visible(element);
+    assert.equal(mark.lastElementChild.textContent,'');
+    updateLibrary({items:[]});
+    d.visible(element);
+    assert.equal(mark,null);
+    console.log('PASS feed disk, unique episodes by season, film, draft, unfinished, deletion and plural forms');
+}
+
+async function main(){
+    const source=await (await fetch(server+'/lampa-nas.js')).text();
+    const cloud=device(source,empty(),{cloud:true});
+    cloud.watch(7,15);await cloud.poll();
+    assert.equal(cloud.calls,0);
+    feed(cloud);
+    const seed=empty();
+    for(let i=100;i<330;i++)seed.file_view[i]=i%100;
+    seed.favorite.card=[card(22),card(23)];
+    seed.favorite.history=[23,22];
+    const a=device(source,seed);
+    await a.drain();
+    const b=device(source);
+    await b.drain();
+    assert.equal(Object.keys(b.mem.file_view).length,231);
+    assert.deepEqual(b.mem.favorite.history,[23,22]);
+    assert.ok(!JSON.stringify(b.mem).includes('private'));
+    console.log('PASS multiple pages, initial history order, metadata filtering and CUB isolation');
+    a.watch(7,790);a.change('book',12);a.change('history',43);
+    await later();
+    b.watch(7,240);b.watch(8,150);b.change('like',12);
+    await Promise.all([a.drain(),b.drain()]);
+    await Promise.all([a.poll(),b.poll()]);
+    for(const d of [a,b]){
+        assert.equal(d.mem.file_view[7].time,240);
+        assert.equal(d.mem.file_view[8].time,150);
+        assert.equal(d.mem.favorite.history[0],43);
+        assert.deepEqual(d.mem.favorite.book,[12]);
+        assert.deepEqual(d.mem.favorite.like,[12]);
+    }
+    a.hold=true;a.watch(7,250);await a.drain();
+    await later();
+    a.watch(7,400);a.release();await a.drain();await b.poll();
+    assert.equal(b.mem.file_view[7].time,400);
+    console.log('PASS two viewers, same and different episodes, rewind and edit during response');
+    await later();
+    a.offline=true;a.watch(7,700);a.watch(8,90);a.change('book',14);
+    await a.drain();await a.poll();
+    assert.equal(a.notices.length,1);
+    assert.equal(Object.keys(a.mem[slot].out).length,3);
+    await later();
+    b.watch(7,120);b.change('book',12,true);await b.drain();
+    const c=device(source,structuredClone(a.mem),{offline:true});
+    await c.drain();c.offline=false;await c.poll();await b.poll();
+    assert.equal(c.mem.file_view[7].time,120);
+    assert.equal(b.mem.file_view[8].time,90);
+    assert.deepEqual(c.mem.favorite.book,[14]);
+    assert.deepEqual(b.mem.favorite.book,[14]);
+    assert.deepEqual(c.mem[slot].out,{});
+    const old=empty();
+    old.favorite.card=[card(12)];old.favorite.book=[12];
+    const fresh=device(source,old);await fresh.drain();
+    assert.deepEqual(fresh.mem.favorite.book,[14]);
+    assert.deepEqual(fresh.mem.favorite.like,[12]);
+    await later();
+    c.drop=true;c.watch(7,314);await c.drain();
+    assert.ok(c.mem[slot].out['time:7']);
+    await b.poll();assert.equal(b.mem.file_view[7].time,314);
+    const rev=b.mem[slot].cursor;
+    await c.poll();
+    assert.equal(c.mem[slot].cursor,rev);
+    assert.deepEqual(c.mem[slot].out,{});
+    await later();
+    c.watch(7,0);await c.drain();await b.poll();
+    assert.equal(b.mem.file_view[7].time,0);
+    console.log('PASS outage, offline restart, reconnect, deletion, lost acknowledgement, retry and explicit zero');
+}
+main().catch(e=>{console.error(e);process.exitCode=1});

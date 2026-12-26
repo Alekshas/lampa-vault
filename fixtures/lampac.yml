@@ -1,0 +1,218 @@
+# Synthetic Docker Compose fixture for local checks only. Do not deploy.
+services:
+  lampac:
+    image: immisterio/lampac:latest
+    pull_policy: never
+    restart: always
+    expose:
+      - "9118"
+    volumes:
+      - /srv/example/lampac:/opt/lampac/
+      - lampac_home:/home
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
+  # Only the existing Lampa origin, with the same LAN limits and WebSocket proxy.
+  lampa-web:
+    image: nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    restart: unless-stopped
+    depends_on: [lampac]
+    user: "1000:1000"
+    ports:
+      - "192.168.10.20:9118:9118"
+      - "192.168.10.20:9122:9122"
+    networks: [default, qbt]
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700,size=64m
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        cat > /tmp/lampa.conf <<'NGINX'
+        worker_processes 1;
+        pid /tmp/nginx.pid;
+        error_log stderr warn;
+        events { worker_connections 1024; }
+        http {
+          access_log off;
+          client_body_temp_path /tmp/body;
+          proxy_temp_path /tmp/proxy;
+          fastcgi_temp_path /tmp/fastcgi;
+          uwsgi_temp_path /tmp/uwsgi;
+          scgi_temp_path /tmp/scgi;
+          resolver 127.0.0.11 valid=10s ipv6=off;
+          map $$http_upgrade $$connection_upgrade { default upgrade; '' close; }
+          # qBittorrent checks the Host port against its 8080 listener.
+          # Translate only same-origin headers after checking the LAN entrance.
+          map $$http_origin $$qbt_origin {
+            default invalid;
+            '' '';
+            "http://192.168.10.20:9122" "http://qbittorrent:8080";
+          }
+          map $$http_referer $$qbt_ref {
+            default invalid;
+            '' '';
+            ~^http://192[.]168[.]10[.]20:9122/ "http://qbittorrent:8080/";
+          }
+          server {
+            listen 9122;
+            if ($$http_host != "192.168.10.20:9122") { return 403; }
+            if ($$qbt_origin = invalid) { return 403; }
+            if ($$qbt_ref = invalid) { return 403; }
+            allow 192.168.10.0/24;
+            allow 172.30.0.1;
+            allow 127.0.0.1;
+            deny all;
+            client_max_body_size 32m;
+            location / {
+              set $$qbt qbittorrent:8080;
+              proxy_pass http://$$qbt;
+              proxy_http_version 1.1;
+              proxy_set_header Host $$qbt;
+              proxy_set_header Origin $$qbt_origin;
+              proxy_set_header Referer $$qbt_ref;
+              proxy_set_header X-Real-IP $$remote_addr;
+              proxy_set_header X-Forwarded-For $$remote_addr;
+              proxy_set_header X-Forwarded-Proto $$scheme;
+              proxy_set_header X-Forwarded-Host $$http_host;
+              proxy_set_header Connection "";
+              proxy_ignore_headers X-Accel-Redirect;
+            }
+          }
+          server {
+            listen 9118;
+            if ($$http_host != "192.168.10.20:9118") { return 403; }
+            allow 192.168.10.0/24;
+            allow 172.30.0.1;
+            allow 127.0.0.1;
+            deny all;
+            client_max_body_size 12m;
+            location = /lampa-nas.js { return 404; }
+            location ^~ /_nas/ { return 404; }
+            location ^~ /_nas_file/ { return 404; }
+            # A saved Lampac extension may still request this URL with a version query.
+            # Return inert JS so Lampa can finish loading the other extensions.
+            location ~* ^/tmdbproxy[.]js$$ {
+              default_type application/javascript;
+              add_header Cache-Control "no-store";
+              return 200 '/* TMDB Proxy disabled on this Lampa origin */';
+            }
+            set $$core lampac:9118;
+            proxy_http_version 1.1;
+            proxy_set_header Host $$http_host;
+            proxy_set_header X-Real-IP $$remote_addr;
+            proxy_set_header X-Forwarded-For $$remote_addr;
+            proxy_set_header X-Forwarded-Proto $$scheme;
+            proxy_set_header Upgrade $$http_upgrade;
+            proxy_set_header Connection $$connection_upgrade;
+            proxy_set_header Accept-Encoding "";
+            proxy_ignore_headers X-Accel-Redirect;
+            proxy_read_timeout 3600s;
+            proxy_buffering off;
+
+            # Only the home Lampa. Keep its catalogue, mirrors, trailers, manual
+            # extensions and Lampac connections. Never modify client storage.
+            location = /_home-cub-settings.js {
+              internal;
+              default_type application/javascript;
+              return 200 '
+              ;(function(s){
+                s.account_use = s.account_sync = false;
+                s.socket_use = s.socket_methods = false;
+                s.services = s.feed = s.plugins_store = false;
+                var off = s.disable_features || (s.disable_features = {});
+                off.reactions = off.discuss = off.ai = true;
+                off.subscribe = off.persons = true;
+              })(window.lampa_settings || (window.lampa_settings = {}));
+              ';
+            }
+            # Lampac and the app can finish loading in either order. Apply the
+            # same settings after the defaults and before the app starts.
+            location = /lampainit.js {
+              proxy_pass http://$$core;
+              addition_types *;
+              add_after_body /_home-cub-settings.js;
+            }
+            location ~ ^/(?:lampa-main/)?app[.]min[.]js$$ {
+              proxy_pass http://$$core;
+              addition_types *;
+              add_before_body /_home-cub-settings.js;
+            }
+            location / { proxy_pass http://$$core; }
+          }
+        }
+        NGINX
+        exec nginx -e stderr -c /tmp/lampa.conf -g 'daemon off;'
+
+  lampa-nas:
+    image: alekshas/lampa-nas:2.0.0-beta.19
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      NAS_HOST: "192.168.10.20:9121"
+      EXTRA_ORIGINS: "http://192.168.10.20:9118"
+      LAMPA_SYNC_ORIGIN: "http://192.168.10.20:9118"
+      # Пусто — использовать TorrServer из Lampa. Адрес доступен клиентам.
+      TORRSERVER_URL: "${TORRSERVER_URL:-}"
+      REQUIRE_HISTORY: "1"
+      NAS_SUBNET: "192.168.10.0/24"
+      NAS_GATEWAY: "172.30.0.1"
+      PREVIEW: "0"
+      QBT_USER: "${QBT_USER:-admin}"
+      QBT_PASSWORD: "${QBT_PASSWORD:-}"
+      ZIDOO_HOST: "${LAMPA_ZIDOO_HOST-192.168.10.30}"
+      ZIDOO_SMB_ROOT: "/mnt/smb/192.168.10.20#data/torrents/lampa"
+      ZIDOO_INTERVAL: "10"
+      NAS_CARDS: '{}'
+      TZ: UTC
+    networks: [default, qbt]
+    ports:
+      - "192.168.10.20:9121:9121"
+    volumes:
+      - /srv/example/data/torrents/lampa:/data/torrents/lampa:ro
+      - lampa_history_v2:/state
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700,size=64m
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  lampa-qbt:
+    image: example.invalid/qbittorrent:test
+    pull_policy: never
+    restart: unless-stopped
+    stop_grace_period: 1m
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      UMASK: "002"
+      TZ: UTC
+      LIBTORRENT: v2
+      WEBUI_PORTS: 8080/tcp
+      VPN_ENABLED: "false"
+    expose: ["8080"]
+    volumes:
+      - lampa_qbt_config:/config
+      - /srv/example/data/torrents/lampa:/data/torrents/lampa
+    networks:
+      qbt:
+        aliases: [qbittorrent]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+
+volumes:
+  lampac_home: {}
+  lampa_qbt_config: {}
+  lampa_history_v2:
+    external: true
+    name: lampac_lampa_history_v2
+
+networks:
+  qbt: {}

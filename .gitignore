@@ -1,0 +1,36 @@
+# The working directory also holds local deployment files and release archives.
+# Opt in new source paths explicitly. Never add a filled-in env file.
+/*
+!/.gitignore
+!/.dockerignore
+!/Dockerfile
+!/README.md
+!/VERSION
+!/backend.py
+!/build.py
+!/nginx.conf
+!/plugin.js
+!/start.py
+!/smoke.py
+!/test.js
+!/test.py
+!/test_chain.js
+!/test_chain.py
+!/test_main.py
+!/test_split.py
+!/test_sync.js
+!/test_sync.py
+!/compose-lampa-nas-standalone.yml
+
+!/portainer-lampa-mx/
+/portainer-lampa-mx/*
+!/portainer-lampa-mx/START.txt
+!/portainer-lampa-mx/HELP.txt
+!/portainer-lampa-mx/lampa-nas.yml
+!/portainer-lampa-mx/portainer.env.example
+
+!/fixtures/
+/fixtures/*
+!/fixtures/lampac.yml
+!/fixtures/lampac-beta2.yml
+!/fixtures/lampac-restore.yml
