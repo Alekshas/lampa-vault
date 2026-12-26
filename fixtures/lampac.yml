@@ -151,7 +151,7 @@ services:
         exec nginx -e stderr -c /tmp/lampa.conf -g 'daemon off;'
 
   lampa-vault:
-    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.21
+    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.22
     labels:
       com.centurylinklabs.watchtower.enable: "false"
     restart: unless-stopped

@@ -1,4 +1,4 @@
-# Lampa Vault 2.0.0-beta.21 для lampa.mx · Portainer / Docker Standalone
+# Lampa Vault 2.0.0-beta.22 для lampa.mx · Portainer / Docker Standalone
 # В отдельном стеке lampa-vault запускается один контейнер. Lampac не нужен.
 # При развёртывании Docker сам скачает образ для AMD64 или ARM64 из GHCR.
 #
@@ -23,7 +23,7 @@
 
 services:
   lampa-vault:
-    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.21
+    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.22
     restart: unless-stopped
     user: "1000:1000"
     environment:

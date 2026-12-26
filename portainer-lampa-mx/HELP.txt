@@ -11,7 +11,7 @@ false. Корень порта 9121 возвращает 404. Страницы L
 Стек не запускается
 
 • При ошибке загрузки проверьте доступ NAS к ghcr.io по HTTPS и тег образа.
-  Ожидается ghcr.io/alekshas/lampa-vault:2.0.0-beta.21. Re-pull оставьте выключенным.
+  Ожидается ghcr.io/alekshas/lampa-vault:2.0.0-beta.22. Re-pull оставьте выключенным.
 • Network not found — проверьте QBT_NETWORK в Connected networks контейнера
   qBittorrent. В этой сети нужно имя или псевдоним qbittorrent и внутренний
   HTTP-порт WebUI 8080. Внешний порт WebUI может быть другим.

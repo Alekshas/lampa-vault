@@ -1,7 +1,11 @@
-Lampa Vault 2.0.0-beta.21 для lampa.mx
+Lampa Vault 2.0.0-beta.22 для lampa.mx
 Portainer · Docker Standalone · qBittorrent 5.x
 
-Если плагин уже установлен, см. «Обновление и отключение» в HELP.txt.
+Для обновления в существующем сервисе замените только строку image
+и повторно разверните стек. Сохраните том, переменные и адрес плагина.
+
+    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.22
+
 Следующие шаги предназначены для новой установки.
 
 1. Проверьте, что NAS может загружать образы из ghcr.io по HTTPS.
