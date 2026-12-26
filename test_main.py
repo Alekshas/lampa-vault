@@ -47,7 +47,7 @@ def check_stack():
     assert 'location = /lampa-nas.js { return 404; }' in conf
     assert 'location ^~ /_nas/ { return 404; }' in conf
     nas=services['lampa-vault']
-    assert nas['image']=='alekshas/lampa-vault:'+b.VERSION
+    assert nas['image']=='ghcr.io/alekshas/lampa-vault:'+b.VERSION
     assert nas['networks'].keys()=={'default','qbt'}
     for component in (nas,web):
         assert component['read_only'] and component['user']=='1000:1000'

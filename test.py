@@ -2,6 +2,7 @@ import os, json, tempfile, subprocess, unittest, io
 from pathlib import Path
 from types import SimpleNamespace
 import backend as b
+import build
 from unittest.mock import patch
 from email.parser import BytesParser
 from email.policy import default
@@ -27,7 +28,7 @@ def launch():
     assert auth['PREVIEW']=='1' and 'PREVIEW_SOURCE' not in auth
     assert 'ZIDOO_HOST' not in auth and 'REQUIRE_HISTORY' not in auth
     assert cfg['networks']['downloads']['name']=='proxy'
-    assert item['image']=='alekshas/lampa-vault:'+b.VERSION
+    assert item['image']=='ghcr.io/alekshas/lampa-vault:'+b.VERSION
     assert item['read_only'] and item['user']=='1000:1000'
     port,=item['ports']
     assert port['published']=='9121' and port['target']==9121
@@ -44,12 +45,33 @@ def launch():
     portable=subprocess.check_output(['docker','compose','-f','portainer-lampa-mx/lampa-vault.yml',
                                       'config','--format','json'],env=env)
     service=json.loads(portable)['services']['lampa-vault']
-    assert service['image']==item['image'] and service['pull_policy']=='never'
+    assert service['image']==item['image'] and service.get('pull_policy','missing')=='missing'
     assert service['environment']['TORRSERVER_URL']==env['TORRSERVER_URL']
     for key in ('NAS_IP','NAS_SUBNET','MEDIA_DIR','LAMPA_ORIGIN','QBT_PASSWORD'):
         assert subprocess.run(args,env=dict(env,**{key:''}),capture_output=True).returncode!=0
     subprocess.run(['node','--check','plugin.js'],check=True)
     subprocess.run(['node','test.js'],check=True)
+
+class ReleaseTest(unittest.TestCase):
+    def test_release_tag_and_changelog(self):
+        build.check_tag(b.VERSION,'v'+b.VERSION)
+        with self.assertRaises(SystemExit):
+            build.check_tag(b.VERSION,'v0.0.0')
+        with self.assertRaises(SystemExit):
+            build.check_tag('0.0.0','v0.0.0')
+
+    def test_context_is_runtime_only(self):
+        with tempfile.TemporaryDirectory() as work:
+            build.stage(Path(work))
+            self.assertEqual({p.name for p in Path(work).iterdir()},
+                             {'Dockerfile','.dockerignore','VERSION','backend.py','plugin.js','nginx.conf','start.py'})
+
+    def test_existing_image_is_preserved(self):
+        with patch.object(build,'run',return_value='revision') as run, patch.object(build.subprocess,'run') as inspect:
+            inspect.return_value.returncode=0
+            with self.assertRaisesRegex(SystemExit,'Refusing to overwrite'):
+                build.publish(Path('.'),b.VERSION,'test')
+            run.assert_called_once_with('git','rev-parse','HEAD')
 
 class Test(unittest.TestCase):
     def setUp(self):

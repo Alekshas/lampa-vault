@@ -4,16 +4,9 @@ Portainer · Docker Standalone · qBittorrent 5.x
 Если плагин уже установлен, см. «Обновление и отключение» в HELP.txt.
 Следующие шаги предназначены для новой установки.
 
-1. Распакуйте ZIP. В папке images выберите ОДИН образ для процессора NAS.
-   Модель приставки на выбор не влияет.
-
-   Intel или AMD (x86_64, amd64)   lampa-vault-2.0.0-beta.21-linux-amd64.tar
-   ARM 64 бит (aarch64, arm64)     lampa-vault-2.0.0-beta.21-linux-arm64.tar
-
-   Если сомневаетесь, посмотрите модель процессора в сведениях о NAS.
-   В Portainer → Images → Import выберите подходящий .tar и нажмите Upload.
-   Сам .tar оставьте упакованным. Оба образа имеют одинаковый тег,
-   поэтому второй импортировать не нужно.
+1. Проверьте, что NAS может загружать образы из ghcr.io по HTTPS.
+   Docker сам выберет образ для AMD64 или ARM64. Аккаунт GitHub
+   и ручной импорт .tar не нужны.
 
 2. В Containers → qBittorrent посмотрите сеть и папки. Пример для ArrStack
 
@@ -27,7 +20,7 @@ Portainer · Docker Standalone · qBittorrent 5.x
 
 3. В Stacks → Add stack введите имя lampa-vault. Выберите Upload
    и загрузите lampa-vault.yml. В Environment variables нажмите
-   Load variables from .env file и выберите portainer.env.
+   Load variables from .env file и выберите portainer.env.example.
    Можно добавить переменные вручную. Заполните четыре обязательных
    поля своими значениями прямо в Portainer.
 

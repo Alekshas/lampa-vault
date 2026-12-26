@@ -7,6 +7,11 @@
 !/Dockerfile
 !/README.md
 !/CHANGELOG.md
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/image.yml
 !/VERSION
 !/backend.py
 !/build.py

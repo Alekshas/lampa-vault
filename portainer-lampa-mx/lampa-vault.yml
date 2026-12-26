@@ -1,6 +1,6 @@
 # Lampa Vault 2.0.0-beta.21 для lampa.mx · Portainer / Docker Standalone
 # В отдельном стеке lampa-vault запускается один контейнер. Lampac не нужен.
-# До Deploy импортируйте .tar из комплекта в Images → Import на этом NAS.
+# При развёртывании Docker сам скачает образ для AMD64 или ARM64 из GHCR.
 #
 # В Stacks → Add stack → Environment variables задайте четыре значения.
 #   NAS_IP        IPv4 самого NAS, например 192.168.10.20
@@ -23,8 +23,7 @@
 
 services:
   lampa-vault:
-    image: alekshas/lampa-vault:2.0.0-beta.21
-    pull_policy: never
+    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.21
     restart: unless-stopped
     user: "1000:1000"
     environment:
