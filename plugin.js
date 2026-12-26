@@ -10,7 +10,7 @@
         return;
     }
     var origin=config ? config.server : page;
-    var pendingSlot='ln2_pending_'+origin, deferred=[], sending=false;
+    var pendingSlot='ln2_pending_'+origin, deferred=[], sending=false, liveWrites=0;
     var api=origin===page ? '' : origin;
     var preview=!!(config && config.preview);
     var customServer=config && config.torrServerUrl;
@@ -1518,30 +1518,36 @@
     function samePoint(a,b){
         return a.time===b.time && a.percent===b.percent && a.duration===b.duration;
     }
-    // Keep only the latest failed checkpoint per file, never a playback URL.
-    // Replays must still match the exact server revision, unlike live exits.
-    function keepProgress(job,failed){
+    // Keep only the latest point per file. A process can die before XHR reports an error.
+    function persistProgress(){
         if(!L.Storage || !L.Storage.set)return false;
-        var t=job.task, f=job.file, p=job.point, n=deferred.length;
-        deferred=deferred.filter(function(d){return d.hash!==t.hash || d.id!==f.id;});
-        if(failed){
-            job.report.retry=true;
-            deferred.push({hash:t.hash,id:f.id,rev:saved(t,f).rev,action:'save',report:job.report,
-                time:p.time,duration:p.duration,percent:p.percent});
-        }
-        if(failed || n!==deferred.length)L.Storage.set(pendingSlot,deferred,true);
-        return true;
+        try{L.Storage.set(pendingSlot,deferred,true);return true;}catch(e){return false;}
+    }
+    function stageProgress(job){
+        var t=job.task,f=job.file,p=job.point,r=job.report;
+        var report={session:r.session,source:r.source,episode:r.episode,retry:true};
+        if(r.online)report.online=r.online;
+        var d={hash:t.hash,id:f.id,rev:saved(t,f).rev,action:'save',report:report,
+            time:p.time,duration:p.duration,percent:p.percent};
+        deferred=deferred.filter(function(old){return old.hash!==d.hash || old.id!==d.id;});
+        deferred.push(d);
+        job.pending=d;
+        job.durable=persistProgress();
+    }
+    function acknowledge(d){
+        // A late response must never delete a later seek or another episode.
+        var i=deferred.indexOf(d);
+        if(i<0)return;
+        deferred.splice(i,1);
+        persistProgress();
     }
     function retryProgress(){
-        if(sending || !deferred.length)return;
+        if(sending || liveWrites || !deferred.length)return;
         var d=deferred[0];
         sending=true;
         function finish(){
             sending=false;
-            if(deferred[0]===d){
-                deferred.shift();
-                L.Storage.set(pendingSlot,deferred,true);
-            }
+            acknowledge(d);
             if(deferred.length)retryProgress();
             else refresh(invalidate);
         }
@@ -1555,14 +1561,24 @@
         if(play.busy || !play.queue.length)return;
         var job=play.queue.shift();
         play.busy=true;
+        liveWrites++;
+        // A queued seek may follow an acknowledged checkpoint of the same file.
+        var rev=saved(job.task,job.file).rev;
+        if(job.pending.rev!==rev && deferred.indexOf(job.pending)>=0){
+            job.pending.rev=rev;
+            job.durable=persistProgress();
+        }
         writeProgress(job.task,job.file,'save',job.point,function(){
-            if(deferred.length)keepProgress(job,false);
+            liveWrites--;
+            acknowledge(job.pending);
             play.busy=false;
             if(play.queue.length)flushPlay(play);
             else refresh(function(){invalidate();});
         },function(msg,temporary){
+            liveWrites--;
             play.busy=false;
-            if(temporary && keepProgress(job,true))note('Нет связи с NAS. Позиция сохранена на устройстве.');
+            if(!temporary)acknowledge(job.pending);
+            if(temporary && job.durable)note('Нет связи с NAS. Позиция сохранена на устройстве.');
             else {job.retry();note('Прогресс не сохранён на NAS. '+msg);}
             refresh();flushPlay(play);
         },job.report);
@@ -1588,8 +1604,10 @@
             if(tail && tail.task.hash===t.hash && tail.file.id===f.id)play.queue.pop();
             var report={session:play.id,source:source,episode:episode};
             if(play.proof)report.online=play.proof;
-            play.queue.push({task:t,file:f,point:next,report:report,
-                retry:function(){if(last===next)last=saved(t,f);}});
+            var job={task:t,file:f,point:next,report:report,
+                retry:function(){if(last===next)last=saved(t,f);}};
+            stageProgress(job);
+            play.queue.push(job);
             flushPlay(play);
         }
         // A direct Android Timeline.update never calls the per-item handler.

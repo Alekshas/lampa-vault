@@ -10,6 +10,16 @@ class Wire {
   }
   setRequestHeader(k,v){this.headers[k]=v}
   send(body){
+    if(this.url.endsWith('/progress') && this.link.interrupt){
+      const current=JSON.parse(body);
+      assert.equal(current.report.retry,undefined);
+      const staged=this.link.mem['ln2_pending_'+server];
+      assert.equal(staged.length,1);
+      assert.equal(staged[0].time,current.time);
+      assert.equal(staged[0].report.retry,true);
+      assert.equal(JSON.stringify(staged).includes('/_nas/play/'),false);
+      return; // power loss: neither response nor error callback
+    }
     if(this.link.offline)return this.onerror();
     pending.push(fetch(this.url,{method:'POST',headers:this.headers,body}).then(async res=>{
       this.status=res.status;this.responseText=await res.text();
@@ -163,6 +173,16 @@ async function checkStream(entry,origin){
   link.offline=false;
   await reconnect();
   assert.equal((await web()).queue[6].timeline.time,43,'offline exit overwrote a newer position');
+  box=await reconnect();
+  link.interrupt=true;
+  await box.exit(105,7);
+  await box.exit(112,7);
+  assert.equal(link.mem['ln2_pending_'+server][0].time,112);
+  link.interrupt=false;
+  await reconnect();
+  assert.equal((await web()).queue[6].timeline.time,112);
+  assert.deepEqual(link.mem['ln2_pending_'+server],[]);
+  console.log('PASS checkpoint before POST, newer queued seek restored after process loss');
   box=await reconnect();
   link.drop=true;
   await box.exit(73,7);
