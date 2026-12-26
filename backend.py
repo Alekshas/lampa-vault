@@ -402,6 +402,57 @@ def files(h):
         return [dict(f,index=f['id']) for f in preview_read('files',h)['files']]
     return q('files?hash=' + h)
 
+def check_space(t, needed):
+    free = disk_free()
+    check(free is not None, 'Не удалось прочитать папку загрузок на NAS.')
+    others = [dict(snapshot(row),**selection_totals(row)) for row in q('info?category=lampa')
+              if owned(row) and PICK not in flags(row) and row['hash']!=t['hash']]
+    check(needed <= free-pending_bytes(others), 'Недостаточно места для выбранных файлов. Освободите место на NAS.')
+
+def verify_download(h, original, wanted, recover):
+    # qBittorrent publishes priorities before switching from upload to download.
+    # Only an explicit choice/retry can wake a stale seed, never a library poll.
+    for attempt in range(2):
+        for n in range(5):
+            t = get(h)
+            check(t and t.get('added_on')==original.get('added_on') and PICK not in flags(t),
+                  'Раздача изменилась. Откройте список заново.')
+            if t['state'] not in SEEDING and not t['state'].startswith(('stopped','paused')):
+                break
+            if n<4:
+                time.sleep(.2)
+        fs = files(h)
+        check({f['index'] for f in fs if f['priority']>0}==wanted,
+              'Выбор файлов изменился. Откройте список заново.')
+        result = dict(snapshot(t), **selection_totals(t,fs))
+        if (attempt or not recover or not result.get('selectionStuck') or
+                t.get('force_start') or t['state']=='forcedUP' or t['dlspeed']>0):
+            break
+        check_space(t,result['left'])
+        # Recheck ownership, queue state and selection just before stopping.
+        current = get(h)
+        check(current and current.get('added_on')==t.get('added_on') and PICK not in flags(current))
+        latest = files(h)
+        check({f['index'] for f in latest if f['priority']>0}==wanted,
+              'Выбор файлов изменился. Откройте список заново.')
+        if (current['state']!=t['state'] or current.get('force_start') or current['dlspeed']>0
+                or not selection_totals(current,latest).get('selectionStuck')):
+            continue
+        q('stop',dict(hashes=h))
+        for n in range(8):
+            current = get(h)
+            check(current and current.get('added_on')==t.get('added_on') and PICK not in flags(current),
+                  'Раздача изменилась. Проверьте её в qBittorrent.')
+            if current['state'].startswith(('stopped','paused')):
+                check({f['index'] for f in files(h) if f['priority']>0}==wanted,
+                      'Выбор изменился. Раздача остановлена, проверьте её в qBittorrent.')
+                q('start',dict(hashes=h))
+                break
+            if current['state'] not in SEEDING:
+                break
+            time.sleep(.15)
+    return dict(ok=True, **{k:result[k] for k in ('state','progress','left','speed','selectionStuck','failure') if k in result})
+
 def selected(h, t, ids):
     initial = PICK in flags(t)
     if initial:
@@ -419,6 +470,8 @@ def selected(h, t, ids):
     groups = [(wanted, 1), (all_ids - wanted, 0)] if initial else [(wanted - active, 1)]
     if not initial:
         wanted |= active
+        if wanted != active or t['state'].startswith(('stopped','paused')):
+            check_space(t,sum(max(0,f['size']-round(f['size']*f['progress'])) for f in fs if f['index'] in wanted))
     for group, pr in groups:
         group = sorted(group)
         for i in range(0, len(group), 200):
@@ -429,16 +482,18 @@ def selected(h, t, ids):
         time.sleep(.15)
     else:
         raise Issue('Выбор не подтверждён клиентом. Проверьте список файлов.')
+    original = t
     t = get(h)
+    check(t and t.get('added_on')==original.get('added_on'), 'Раздача изменилась')
     if not initial:
-        check(t and PICK not in flags(t))
-        if t['state'].startswith(('stopped', 'paused')):
+        check(PICK not in flags(t))
+        if t['state'].startswith(('stopped', 'paused')) and original['state'].startswith(('stopped','paused')):
             q('start', dict(hashes=h))
-        return dict(ok=True)
+        return verify_download(h,original,wanted,wanted!=active)
     check(t and PICK in flags(t) and t['state'] in ('stoppedDL','pausedDL','stoppedUP','pausedUP'))
     q('start', dict(hashes=h))
     q('removeTags', dict(hashes=h, tags=PICK))
-    return dict(ok=True)
+    return verify_download(h,original,wanted,False)
 
 def video(f):
     return Path(f['name']).suffix.lower() in MEDIA
@@ -1272,6 +1327,12 @@ def dispatch(route, d):
     t = get(h)
     check(t, 'Загрузка больше не найдена')
     if route == 'resume':
+        if d.get('retrySelection') is True:
+            check(PICK not in flags(t) and t['state'] in SEEDING, 'Состояние раздачи изменилось')
+            fs = files(h)
+            check(selection_totals(t,fs).get('selectionStuck'), 'Нет ожидающих файлов')
+            counts_cache.pop(h,None)
+            return verify_download(h,t,{f['index'] for f in fs if f['priority']>0},True)
         check(t['state']=='error' and PICK not in flags(t),
               'Состояние изменилось. Возобновить можно только раздачу с ошибкой.')
         free = disk_free()

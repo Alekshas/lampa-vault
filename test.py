@@ -83,6 +83,7 @@ class Test(unittest.TestCase):
             for f in self.fs:
                 if str(f['index']) in fields['id'].split('|'):f['priority']=fields['priority']
         if method=='delete':self.t={}
+        if method=='stop':self.t['state']='stoppedUP'
         if method=='start': self.t['state']='downloading'
         if method=='removeTags':self.t['tags']=self.t['tags'].replace(fields['tags'],'')
     def test_pending_series_and_excluded_files(self):
@@ -977,6 +978,59 @@ class Test(unittest.TestCase):
             printer.assert_called_once_with('NAS parser','nnm','pick','timeout',flush=True)
             self.assertRaises(b.Issue,b.dispatch,'parser',dict(reason='network\nsecret'))
             self.assertEqual(self.calls,[])
+    def stale_seed(self):
+        b.add(dict(uri=uri,key='ln-tv-23'))
+        self.t.update(state='queuedUP',size=6,progress=1,amount_left=0,dlspeed=0)
+        self.fs[0].update(progress=1,priority=6)
+        for f in self.fs[1:]:f['priority']=0
+        self.calls.clear()
+
+    @patch('backend.time.sleep')
+    def test_additional_download_recovered_once(self,sleep):
+        self.stale_seed()
+        row=b.dispatch('choose',dict(hash=h,ids=[2]))
+        self.assertEqual(row['state'],'downloading')
+        self.assertEqual(row['left'],6)
+        self.assertEqual([f['priority'] for f in self.fs],[6,1,0])
+        self.assertEqual([(k,v) for k,v in self.calls if k in ('stop','start')],
+                         [('stop',dict(hashes=h)),('start',dict(hashes=h))])
+        self.assertRaises(b.Issue,b.dispatch,'resume',dict(hash=h,retrySelection=True))
+
+    @patch('backend.time.sleep')
+    def test_still_queued_after_retry_no_loop(self,sleep):
+        self.stale_seed()
+        self.fs[1]['priority']=1
+        def q(method,fields=None,blob=None):
+            res=self.q(method,fields,blob)
+            if method=='start':self.t['state']='queuedUP'
+            return res
+        with patch.object(b,'q',q):
+            b.dispatch('list',{})
+            b.dispatch('files',dict(hash=h))
+            self.assertFalse(any(v for k,v in self.calls))
+            row=b.dispatch('resume',dict(hash=h,retrySelection=True))
+            self.assertTrue(row['selectionStuck'])
+            self.assertEqual([k for k,v in self.calls if v],['stop','start'])
+
+    @patch('backend.time.sleep')
+    def test_recovery_protects_space_queue_and_pause(self,sleep):
+        self.stale_seed()
+        with patch.object(b,'disk_free',return_value=5):
+            self.assertRaises(b.Issue,b.dispatch,'choose',dict(hash=h,ids=[2]))
+            self.assertFalse(any(v for k,v in self.calls))
+            self.assertEqual(self.fs[1]['priority'],0)
+        for state in ('queuedDL','stalledDL','forcedUP','checkingDL','downloading'):
+            self.stale_seed()
+            self.t['state']=state
+            row=b.dispatch('choose',dict(hash=h,ids=[2]))
+            self.assertEqual(row['state'],state)
+            self.assertEqual([k for k,v in self.calls if v],['filePrio'])
+        self.stale_seed()
+        sleep.side_effect=lambda _:self.t.update(state='stoppedUP')
+        row=b.dispatch('choose',dict(hash=h,ids=[2]))
+        self.assertEqual(row['state'],'stoppedUP')
+        self.assertFalse(any(k in ('stop','start') for k,v in self.calls))
+
     def test_select(self):
         a=b.add(dict(uri=uri,pick=True,key='ln-tv-23'))
         self.assertEqual(self.addargs['stopCondition'],'MetadataReceived')
