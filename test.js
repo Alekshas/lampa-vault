@@ -227,6 +227,12 @@ assert.equal(testApi.shortStatus([movie]),'');
     }
     assert.equal(testApi.retryLabel({...series,state:'stoppedDL'}),'');
     assert.equal(testApi.retryLabel({...series,state:'error'}),'Возобновить');
+    const pending={...series,state:'stoppedDL',startPending:true};
+    assert.equal(testApi.retryLabel(pending),'Повторить запуск');
+    assert.equal(testApi.shortStatus([pending]),'Запуск не подтверждён');
+    const orphan={...series,state:'error',failure:'draft',recoveryRequired:true};
+    assert.equal(testApi.retryLabel(orphan),'');
+    assert.equal(testApi.releaseStatus(orphan),'Проверьте раздачу в qBittorrent');
     assert.match(testApi.selectionMessage({...series,speed:100}),/Идёт загрузка/);
     assert.doesNotMatch(testApi.selectionMessage({ok:true}),/запущена|Идёт/);
     testApi.readBudget({free:4096,pendingBytes:5120});

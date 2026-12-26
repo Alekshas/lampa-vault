@@ -1402,14 +1402,16 @@ def list_catalog(d):
     raise Unavailable('Список загрузок изменился. Обновите его ещё раз.')
 
 PREVIEW_ROUTES={'list','files','progress','playback','season','zidoo','status'}
+def service_status():
+    return dict(version=VERSION, preview=PREVIEW, zidoo=ZIDOO_STATE, catalog='qBittorrent')
+
 def dispatch(route, d):
     global catalog_revision
     check(not PREVIEW or route in PREVIEW_ROUTES,'Параллельная версия не изменяет загрузки')
     if route in CATALOG_WRITES:
         catalog_revision += 1
     if route=='status':
-        return dict(version=VERSION, preview=PREVIEW, zidoo=ZIDOO_STATE, interval=INTERVAL,
-                    catalog='qBittorrent')
+        return dict(service_status(), interval=INTERVAL)
     if route == 'parser':
         reason=d.get('reason')
         check(isinstance(reason,str) and re.fullmatch('missing|network|timeout|http[1-5][0-9]{2}|size|html|empty|format',reason))
@@ -1554,9 +1556,9 @@ class Handler(BaseHTTPRequestHandler):
             if path in ('/lampa-vault.js', '/lampa-nas.js'):
                 return self.reply(plugin().encode(), mime='application/javascript')
             if path == '/_nas/health':
-                return self.reply(dict(ok=True, version=VERSION, torrserver=TORRSERVER_MODE,
+                return self.reply(dict(service_status(), ok=True, torrserver=TORRSERVER_MODE,
                                        home_sync=bool(SYNC_ORIGIN), password_set=bool(PASSWORD), qbt_authenticated=qbt.auth,
-                                       data_mounted=ROOT.is_dir(), zidoo=ZIDOO_STATE, preview=PREVIEW, catalog='qBittorrent'))
+                                       data_mounted=ROOT.is_dir()))
             m = PLAY_PATH.fullmatch(path)
             check(m)
             with LOCK:

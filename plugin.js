@@ -148,11 +148,15 @@
             onSelect:function(a){ if(a.onSelect) a.onSelect(); }});
     }
     function problem(t){
+        if(t.recoveryRequired)return 'Проверьте раздачу в qBittorrent';
+        if(t.startPending)return 'Запуск не подтверждён';
         if(t.state==='missingFiles')return 'Файлы не найдены';
         if(t.state!=='error')return '';
         return {space:'Не хватило места',full:'Нет места на NAS',quota:'Лимит места',access:'Нет прав записи'}[t.failure] || 'Ошибка загрузки';
     }
     function recovery(t){
+        if(t.recoveryRequired)return 'Проверьте метку выбора и загруженные файлы';
+        if(t.startPending)return 'Повторите запуск выбранных файлов';
         if(t.selectionStuck)return 'Повторите докачку или проверьте очередь qBittorrent';
         if(t.state==='missingFiles')return 'Проверьте путь к файлам в qBittorrent';
         if(t.failure==='space' || t.failure==='full')return 'Проверьте свободное место и возобновите раздачу';
@@ -161,7 +165,9 @@
         return 'Проверьте журнал qBittorrent';
     }
     function retryLabel(t){
-        return preview?'':t.selectionStuck?'Повторить докачку':t.state==='error'?'Возобновить':'';
+        if(preview || t.recoveryRequired)return '';
+        if(t.startPending)return 'Повторить запуск';
+        return t.selectionStuck?'Повторить докачку':t.state==='error'?'Возобновить':'';
     }
     function selectionMessage(t){
         if(!t || !t.state)return 'Выбор передан в qBittorrent';
@@ -170,7 +176,10 @@
         return releaseStatus(t);
     }
     function resumeDownload(t,done,fail){
-        call('resume',t.selectionStuck?{hash:t.hash,retrySelection:true}:{hash:t.hash},function(result){
+        var request={hash:t.hash};
+        if(t.startPending)request.retryStart=true;
+        else if(t.selectionStuck)request.retrySelection=true;
+        call('resume',request,function(result){
             note(result.state?selectionMessage(result):'Запрос передан в qBittorrent');
             done();
         },fail);
@@ -182,34 +191,42 @@
         var minutes=Math.ceil(seconds/60), hours=Math.floor(minutes/60);
         return '≈ '+(hours?hours+' ч':'')+(hours && minutes%60?' ':'')+(minutes%60?minutes%60+' мин':'');
     }
-    // The budget already reserves active downloads. A failed transfer is outside that sum.
+    // Keep transfer state independent of the copy for a poster, release or file.
+    function transfer(t){
+        var error=problem(t);
+        if(error)return {kind:'error',label:error};
+        if(/^checking/.test(t.state))return {kind:'checking',label:'Проверка файлов'};
+        if(t.state==='moving')return {kind:'moving',label:'Перемещение'};
+        if(t.state==='allocating')return {kind:'allocating',label:'Выделение места'};
+        if(/^(forcedMetaDL|metaDL)$/.test(t.state))return {kind:'metadata',label:'Получаю список файлов'};
+        if(t.selectionStuck)return {kind:'stuck',label:'Докачка не началась'};
+        if(t.progress===1)return {kind:'ready',label:'На NAS'};
+        if(/^(stopped|paused)/.test(t.state))return {kind:'paused',label:'Пауза'};
+        if(t.state==='queuedDL')return {kind:'queued',label:'В очереди'};
+        if(t.state==='stalledDL')return {kind:'stalled',label:'Ожидание данных'};
+        return {kind:'active',label:'Загрузка'};
+    }
     function releaseStatus(t,compact){
-        if(problem(t)){
-            if(t.failure==='space' || t.failure==='full')return deficit(t.left-availableSpace) || problem(t);
-            return problem(t);
+        var info=transfer(t);
+        switch(info.kind){
+        case 'error':
+            if(t.failure==='space' || t.failure==='full')return deficit(t.left-availableSpace) || info.label;
+            return info.label;
+        case 'stuck':return availableSpace<0?deficit(-availableSpace):info.label;
+        case 'paused':return compact?'':info.label+' · '+pct(t.progress);
+        case 'active':case 'stalled':case 'queued':break;
+        default:return info.label;
         }
-        if(/^checking/.test(t.state))return 'Проверка файлов';
-        if(t.state==='moving')return 'Перемещение';
-        if(t.state==='allocating')return 'Выделение места';
-        if(/^(forcedMetaDL|metaDL)$/.test(t.state))return 'Получаю список файлов';
-        if(t.selectionStuck)return availableSpace<0?deficit(-availableSpace):'Докачка не началась';
-        if(t.progress===1)return 'На NAS';
-        if(/^(stopped|paused)/.test(t.state))return compact?'':'Пауза · '+pct(t.progress);
         if(t.left>0 && availableSpace<0)return deficit(-availableSpace);
-        if(t.state==='queuedDL')return 'В очереди';
-        if(t.state==='stalledDL' && t.noPeers)return 'Ожидание участников';
+        if(info.kind==='queued')return info.label;
+        if(info.kind==='stalled' && t.noPeers)return 'Ожидание участников';
         if(t.incomplete)return 'Раздача доступна не полностью';
         if(!t.speed)return compact?'':'Ожидание данных · '+pct(t.progress);
         return [compact?'':pct(t.progress),volume(t.speed)+'/с',etaLabel(t.eta)].filter(Boolean).join(' · ');
     }
     function state(t) {
-        if (problem(t)) return problem(t)+' · '+pct(t.progress);
-        if (t.selectionStuck || t.state==='queuedDL' || t.state==='stalledDL' || /^checking/.test(t.state))return releaseStatus(t);
-        if (t.state==='moving') return 'Перемещение';
-        if (t.pick) return /^(stopped|paused)/.test(t.state) ? 'Выбрать серии' : 'Получаю список файлов';
-        if (t.progress===1) return 'На NAS';
-        if (/^(stopped|paused)/.test(t.state)) return 'Пауза · '+pct(t.progress);
-        return pct(t.progress) + (t.speed ? ' · '+bytes(t.speed)+'/с' : ' · ожидание');
+        if(t.pick && !problem(t))return transfer(t).kind==='paused'?'Выбрать серии':'Получаю список файлов';
+        return releaseStatus(t);
     }
     var indexed, indexedGroups, byGroup, byHash, readyByCard, seasonByCard, resumeByCard;
     function indexLibrary(){
@@ -345,17 +362,17 @@
     function downloads(items){return items.filter(function(t){return !t.pick;});}
     function shortStatus(rows){
         if(!rows.length)return '';
-        var failed=rows.filter(problem);
-        if(failed.length)return problem(failed[0]);
-        if(rows.some(function(t){return t.selectionStuck;}))return 'Докачка не началась';
-        if(rows.some(function(t){return /^checking/.test(t.state);}))return 'Проверка файлов';
-        if(rows.some(function(t){return t.state==='moving';}))return 'Перемещение';
-        var left=rows.filter(function(t){return t.progress<1;});
+        var states=rows.map(transfer), priority=['error','stuck','checking','moving','allocating','metadata'];
+        for(var i=0;i<priority.length;i++){
+            for(var j=0;j<states.length;j++)if(states[j].kind===priority[i])return states[j].label;
+        }
+        var left=states.filter(function(info){return info.kind!=='ready';});
         if(left.length){
-            if(left.every(function(t){return t.state==='queuedDL';}))return 'В очереди';
-            if(left.every(function(t){return t.state==='stalledDL';}))return 'Ожидание данных';
-            var paused=left.every(function(t){return /^(paused|stopped)/.test(t.state);});
-            return (paused?'Пауза':'Загрузка')+(left.length===1?' · '+pct(left[0].progress):'');
+            var kind=left[0].kind, same=left.every(function(info){return info.kind===kind;});
+            if(same && (kind==='queued' || kind==='stalled'))return left[0].label;
+            var label=same && kind==='paused'?left[0].label:'Загрузка';
+            if(left.length===1)label+=' · '+pct(rows[states.indexOf(left[0])].progress);
+            return label;
         }
         if(rows.some(function(t){return t.ready<t.total;}))return 'Файлы недоступны';
         return '';
@@ -782,6 +799,7 @@
     function removeCard(node,d,context){
         var key=d.lnGroup, hashes=matches(key).map(function(t){return t.hash;});
         if(!hashes.length)return note('Карточка уже удалена');
+        if(matches(key).some(function(t){return t.recoveryRequired;}))return note('Проверьте раздачу в qBittorrent');
         var origin=L.Activity.active(), controller='ln_remove_card', done=false, token, request;
         var box=choiceBox('body','Удалить с NAS?',d.title||d.name||matches(key)[0].name,
             'Проверяю раздачи…',context.film?'Удалить':'Удалить всё',answer);
@@ -1507,11 +1525,14 @@
         activePlay=null;
         webTimelines=null;
     }
+    function diagnostic(route,data){
+        function ignore(){}
+        call(route,data,ignore,ignore);
+    }
     function trace(play,event){
         if(!play)return;
-        var noop=function(){};
-        call('playback',{session:play.id,event:event,file:play.file,episode:play.episode,
-            count:play.count,listener:play.listener,tracked:play.tracked,updates:play.updates},noop,noop);
+        diagnostic('playback',{session:play.id,event:event,file:play.file,episode:play.episode,
+            count:play.count,listener:play.listener,tracked:play.tracked,updates:play.updates});
     }
     function onTimelineUpdate(e){
         if(!activePlay || applying)return;
@@ -1763,6 +1784,23 @@
         }catch(e){}
         if(old && started(old))return normalized(old.percent,old.time,old.duration);
     }
+    function historyActions(key,t,f){
+        var card, choices=[], p=saved(t,f);
+        try{card=L.Storage.get(cardSlot(key),'{}').data;}catch(e){}
+        var old=oldProgress(t,f,card);
+        if(old)choices.push({action:'import',value:old,title:'Взять из истории Lampa',subtitle:progressText(old)});
+        if(!finished(p))choices.push({action:'done',value:normalized(100,p.duration,p.duration),title:'Отметить просмотренным'});
+        if(started(p))choices.push({action:'reset',value:normalized(0,0,0),title:'Сбросить прогресс',subtitle:'Только этот файл · на всех устройствах NAS'});
+        return choices;
+    }
+    function changeHistory(t,f,choice,done,fail){
+        writeProgress(t,f,choice.action,choice.value,function(){
+            if(!activePlay || activePlay.owners[t.hash])forgetPlaylist();
+            try{syncTimeline(t,f);}catch(e){}
+            refresh(function(){invalidate();});
+            done();
+        },fail);
+    }
     function manageHistory(key,where){
         var current=beginOpening();
         function leave(){if(current())back(where);}
@@ -1781,22 +1819,17 @@
                     }),leave);
                 }
                 function actions(f,label){
-                    var card;
-                    try{card=L.Storage.get(cardSlot(key),'{}').data;}catch(e){}
-                    var old=oldProgress(task,f,card), p=saved(task,f);
-                    function change(action,value){
-                        writeProgress(task,f,action,value,function(){
-                            if(!activePlay || activePlay.owners[task.hash])forgetPlaylist();
-                            try{syncTimeline(task,f);}catch(e){}
-                            note(action==='reset'?'Прогресс сброшен':'Сохранено на NAS');
-                            refresh(function(){invalidate();});list();
-                        },fail);
-                    }
                     var menu=[{title:'Назад',onSelect:list}];
-                    if(old)menu.push({title:'Взять из истории Lampa',subtitle:progressText(old),onSelect:function(){change('import',old);}});
-                    if(!finished(p))menu.push({title:'Отметить просмотренным',onSelect:function(){change('done',normalized(100,p.duration,p.duration));}});
-                    if(started(p))menu.push({title:'Сбросить прогресс',subtitle:'Только этот файл · на всех устройствах NAS',
-                        onSelect:function(){change('reset',normalized(0,0,0));}});
+                    historyActions(key,task,f).forEach(function(choice){
+                        menu.push({title:choice.title,subtitle:choice.subtitle,onSelect:function(){
+                            if(!current())return;
+                            changeHistory(task,f,choice,function(){
+                                if(!current())return;
+                                note(choice.action==='reset'?'Прогресс сброшен':'Сохранено на NAS');
+                                list();
+                            },fail);
+                        }});
+                    });
                     show(safe(label),menu,list);
                 }
                 list();
@@ -2502,9 +2535,9 @@
                     options.push(card((numbered?'Докачать серии':'Докачать файлы')+' · '+additional.length,
                         'Выбрать файлы',function(){pickMore(h,true);},'ln-additional','Уже выбранные файлы сохранятся'));
                 }
-                if(tv)options.push(card('Назначить сезон',typeof t.season==='number'?seasonLabel(t.season):'Автоматически',function(){assign(h,0);}));
+                if(tv && !t.recoveryRequired)options.push(card('Назначить сезон',typeof t.season==='number'?seasonLabel(t.season):'Автоматически',function(){assign(h,0);}));
                 if(!tv && !preview && !problem(t) && t.files.some(function(f){return f.video && !f.priority;}))options.push(card('Докачать файлы','Выбрать файлы',function(){pickMore(h);}));
-                if(!preview)options.push(card('Удалить раздачу','',function(){review(h);},'ln-danger','Вся раздача вместе с файлами'));
+                if(!preview && !t.recoveryRequired)options.push(card('Удалить раздачу','',function(){review(h);},'ln-danger','Вся раздача вместе с файлами'));
                 if(!tv)files.forEach(function(f){
                     var v={t:t,f:f}, info=identify(t,f);
                     var o=card(info.episode===undefined?f.name.split('/').pop():'Серия '+info.episode,
@@ -2521,14 +2554,14 @@
                     }else options.push(o);
                 });
                 if(!options.length){
-                    options.push(card('Назад','Список видео пока недоступен',solo?exit:releases,'','Список обновится автоматически'));
+                    options.push(card('Назад',problem(t)||'Список видео пока недоступен',solo?exit:releases,'',t.recoveryRequired?recovery(t):'Список обновится автоматически'));
                     keepTop=false;
                 }
                 var caption=taskCaption(t,files.length);
                 var selectedIndex=0;
                 if(selectedFile!==undefined)options.forEach(function(o,i){if(o.file===selectedFile)selectedIndex=i;});
                 panel(caption,options,solo?exit:releases,film?'film':'task',film?1:2,selectedIndex,keepTop);
-                page.owner=h;page.retry=retry;
+                page.owner=h;page.retry=retry;page.recovery=t.recoveryRequired;
             }
             function taskCaption(t,count){
                 var status=releaseStatus(t);
@@ -2789,26 +2822,21 @@
             }
             function editWatch(i){
                 if(page || !g.items[i] || !g.items[i].best)return;
-                var v=g.items[i].best, t=v.t, f=v.f, p=saved(t,f), cardInfo;
+                var v=g.items[i].best, t=v.t, f=v.f;
                 if(!f.url)return note('Файл пока недоступен');
-                try{cardInfo=L.Storage.get(cardSlot(key),'{}').data;}catch(e){}
-                var old=oldProgress(t,f,cardInfo);
                 function prev(){season(at,false);}
                 var opts=[card('Назад',g.items[i].label,prev)];
-                function item(name,cmd,point){
-                    opts.push(card(name,cmd==='import'?progressText(point):'Эта серия · на всех устройствах NAS',function(){
+                historyActions(key,t,f).forEach(function(choice){
+                    var title=choice.action==='done'?'Отметить просмотренной':choice.title;
+                    opts.push(card(title,choice.action==='import'?choice.subtitle:'Эта серия · на всех устройствах NAS',function(){
+                        if(!alive() || busy)return;
                         busy=true;
-                        writeProgress(t,f,cmd,point,function(){
-                            busy=false;forgetPlaylist();
-                            try{syncTimeline(t,f);}catch(e){}
-                            refresh(function(){invalidate();});
-                            if(!closed){groups=displayGroups();g=groups[at];prev();}
-                        },function(msg){busy=false;note(msg);});
+                        changeHistory(t,f,choice,function(){
+                            busy=false;
+                            if(alive()){groups=displayGroups();g=groups[at];prev();}
+                        },function(msg){busy=false;if(alive())note(msg);});
                     }));
-                }
-                if(old)item('Взять из Lampa','import',old);
-                if(!finished(p))item('Отметить просмотренной','done',normalized(100,p.duration,p.duration));
-                if(started(p))item('Сбросить прогресс','reset',normalized(0,0,0));
+                });
                 panel(g.items[i].label,opts,prev,'history',2);
             }
             function select(i){
@@ -2851,13 +2879,13 @@
             function status(v){
                 var f=v.f;
                 if(f.url)return progressText(saved(v.t,f))||'▶ Смотреть';
-                if(problem(v.t))return (f.progress===1?'Недоступно': 'Ошибка')+' · '+pct(f.progress);
-                if(/^checking/.test(v.t.state))return 'Проверка файла';
+                var info=transfer(v.t);
+                if(info.kind==='error')return (f.progress===1?'Недоступно': 'Ошибка')+' · '+pct(f.progress);
+                if(info.kind==='checking')return 'Проверка файла';
                 if(f.progress===1)return 'Файл недоступен';
-                if(v.t.selectionStuck)return 'Докачка не началась';
-                if(v.t.state==='queuedDL')return 'В очереди';
-                if(v.t.state==='stalledDL')return 'Ожидание данных · '+pct(f.progress);
-                return (/^(paused|stopped)/.test(v.t.state)?'Пауза':f.progress?'Загрузка':'Ожидание')+' · '+pct(f.progress);
+                if(info.kind==='stuck' || info.kind==='queued')return info.label;
+                var text=info.kind==='stalled' || info.kind==='paused'?info.label:f.progress?'Загрузка':'Ожидание';
+                return text+' · '+pct(f.progress);
             }
             function highlight(){
                 if(!alive())return;
@@ -3039,7 +3067,7 @@
                         if(!current)return releases();
                         taskIndex=locate(tasks,'hash',page.owner);
                         // If retry disappears after an external start, never move focus to Delete.
-                        if(structural || page.retry!==retryLabel(current)){
+                        if(structural || page.recovery!==current.recoveryRequired || page.retry!==retryLabel(current)){
                             var selected=page.items[index];
                             return taskPage(page.owner,top,selected && selected.file);
                         }
@@ -3428,7 +3456,7 @@
         if(link.topic){data.topic=link.topic;note('Получаю ссылку через Lampac…');send();return;}
         function problem(reason,msg){
             fail(msg);
-            call('parser',{reason:reason,pick:!!pick,nnm:/^nnmclub\.to(?![\s\S])/i.test(el.Tracker||'')},function(){},function(){});
+            diagnostic('parser',{reason:reason,pick:!!pick,nnm:/^nnmclub\.to(?![\s\S])/i.test(el.Tracker||'')});
         }
         if(!url)return problem('missing','В выдаче нет ссылки на файлы. Выберите другую раздачу.');
         var a=document.createElement('a');a.href=url;
