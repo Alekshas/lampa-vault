@@ -317,20 +317,22 @@ def remaining(t):
 SEEDING = {'uploading','stalledUP','queuedUP','forcedUP'}
 totals_cache = {}
 
-def selection_totals(t, manifest=None):
+def selection_totals(t, manifest=None, *, strict=False):
     # libtorrent may still report the old, completed selection as a seed.
     # Reuse the manifest already fetched for the library or open release.
     h = t['hash']
     stamp = (t.get('added_on'),t['state'],t['size'],t.get('total_size'),t['progress']==1)
     if manifest is None:
         cached = totals_cache.get(h)
-        if cached and cached[0]==stamp and cached[1]>time.monotonic():
+        if not strict and cached and cached[0]==stamp and cached[1]>time.monotonic():
             return cached[2]
         if t['state'] not in SEEDING and t['progress']<1:
             return {}
         try:
             manifest = files(h)
         except (Issue, OSError):
+            if strict:
+                raise
             return {}
     size = left = 0
     for f in manifest:
@@ -395,7 +397,7 @@ def snapshot(t):
     if pending:
         if PICK not in tags and t['state'] in STOPPED and pending[0]==t.get('added_on'):
             row['startPending'] = True
-        else:
+        elif pending[0]!=t.get('added_on') or not t['state'].startswith('checking'):
             pending_starts.pop(t['hash'],None)
     return row
 
@@ -460,7 +462,7 @@ def bytes_needed(manifest, wanted):
 def check_space(t, needed):
     free = disk_free()
     check(free is not None, 'Не удалось прочитать папку загрузок на NAS.')
-    others = [dict(snapshot(row),**selection_totals(row)) for row in q('info?category=lampa')
+    others = [dict(snapshot(row),**selection_totals(row,strict=True)) for row in q('info?category=lampa')
               if owned(row) and visible(row) and row['hash']!=t['hash']]
     deficit = needed + pending_bytes(others) - free
     if deficit > 0:
@@ -531,7 +533,7 @@ def start_selected(t, wanted):
         return dict(ok=True, state=t['state'], startPending=True)
     if result['state'] in STOPPED:
         result['startPending'] = True
-    else:
+    elif not result['state'].startswith('checking'):
         pending_starts.pop(h,None)
     return result
 
@@ -980,6 +982,9 @@ def zidoo_open(d):
                     ACTIVE_TRACKER.finish()
                 with LOCK:
                     saved = history(h).get(str(i), {})
+                if ACTIVE_TRACKER:
+                    ACTIVE_TRACKER.begin((h,i), path, saved)
+                ZIDOO_WAKE.set()
                 restart = d.get('restart') is True
                 pos = 0 if restart or saved.get('percent',0)>=90 else saved.get('time',0)*1000
                 if ((saved or restart) and 0<=pos<v['duration']
@@ -987,9 +992,6 @@ def zidoo_open(d):
                     # The spelling "positon" is required by the Zidoo API.
                     route = '/ZidooVideoPlay/seekTo?positon=' + str(pos)
                     check(zidoo_request(ZIDOO_HOST,route)['status']==200, 'Zidoo не приняла перемотку')
-                if ACTIVE_TRACKER:
-                    ACTIVE_TRACKER.begin((h,i), path, saved)
-                ZIDOO_WAKE.set()
                 print('NAS Zidoo SMB opened file',i,flush=True)
                 return dict(ok=True)
             except (OSError, http.client.HTTPException, ValueError):
@@ -1228,7 +1230,8 @@ def discard(h, t, d):
     check(not any(f['progress']>0 for f in files(h)), 'В раздаче уже есть загруженные файлы')
     # Re-check after the file query in case another client started it.
     current = get(h)
-    check(current and PICK in flags(current) and current['state']==t['state'] and current['progress']==0
+    check(current and PICK in flags(current) and not mixed_selection(current)
+          and current['state']==t['state'] and current['progress']==0
           and current.get('completed',0)==0 and current.get('added_on')==t.get('added_on'),
           'Задача изменилась. Обновите список.')
     q('delete', dict(hashes=h, deleteFiles='false'))
@@ -1443,6 +1446,7 @@ def dispatch(route, d):
             check_space(t,bytes_needed(fs,wanted))
             current = get(h)
             check(current and snapshot(current).get('startPending'), 'Состояние раздачи изменилось')
+            check({f['index'] for f in files(h) if f['priority']>0}==wanted, DRAFT_WARNING)
             counts_cache.pop(h,None)
             return start_selected(current,wanted)
         if d.get('retrySelection') is True:
@@ -1460,6 +1464,7 @@ def dispatch(route, d):
         current = get(h)
         check(current and current.get('added_on')==t.get('added_on') and
               current['state']=='error' and PICK not in flags(current), 'Состояние раздачи изменилось')
+        check({f['index'] for f in files(h) if f['priority']>0}==wanted, DRAFT_WARNING)
         q('start', dict(hashes=h))
         counts_cache.pop(h, None)
         return dict(ok=True)

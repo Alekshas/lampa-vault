@@ -965,6 +965,8 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     assert.match(askBox.find('small').text(),/Сезон 3.*Файлов в раздаче: 2 · Загружено ≈ /);
     controller.right();assert.equal(focus.text(),'Удалить файлы');controller.up();assert.equal(focus.text(),'Удалить файлы');
     controller.back();assert.ok(askBox.removed);assert.equal(tile(),'Удалить раздачу');
+    press();controller.right();askBox.hidden=true;press();
+    assert.ok(askBox.removed);assert.equal(removed,false);assert.equal(mode(),'task');
     press();assert.equal(focus.text(),'Отмена');press();assert.equal(mode(),'task');
     controller.back();assert.equal(mode(),'releases');
     assert.equal(accent['--ln-resume-accent'],'#f0c5ef');

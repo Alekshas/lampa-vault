@@ -435,6 +435,11 @@ class Test(unittest.TestCase):
             self.assertRaises(b.Issue,b.dispatch,'resume',retry)
         with patch.dict(self.fs[0],priority=1):
             self.assertRaises(b.Issue,b.dispatch,'resume',retry)
+        with patch.dict(self.t,state='checkingResumeData'):
+            self.assertNotIn('startPending',b.dispatch('list',{})['items'][0])
+        with patch.object(b,'check_space',side_effect=lambda *_:self.fs[0].update(priority=1)):
+            self.assertRaises(b.Issue,b.dispatch,'resume',retry)
+        self.fs[0]['priority']=0
         self.assertEqual(b.dispatch('resume',retry)['state'],'downloading')
         self.t['state']='stoppedDL'
         self.assertNotIn('startPending',b.dispatch('list',{})['items'][0])

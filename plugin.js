@@ -800,14 +800,14 @@
         var key=d.lnGroup, hashes=matches(key).map(function(t){return t.hash;});
         if(!hashes.length)return note('Карточка уже удалена');
         if(matches(key).some(function(t){return t.recoveryRequired;}))return note('Проверьте раздачу в qBittorrent');
-        var origin=L.Activity.active(), controller='ln_remove_card', done=false, token, request;
+        var origin=L.Activity.active(), owns=beginOpening(), controller='ln_remove_card', done=false, token, request;
         var box=choiceBox('body','Удалить с NAS?',d.title||d.name||matches(key)[0].name,
             'Проверяю раздачи…',context.film?'Удалить':'Удалить всё',answer);
         box.el.addClass('ln-card-veil');
         box.buttons.eq(1).attr('aria-disabled','true');
         context.reviewing=true;
         context.dismiss=close;
-        function current(){return !context.dead && L.Activity.active()===origin;}
+        function current(){return !context.dead && owns();}
         function active(){return !done && current() && L.Controller.enabled().name===controller;}
         function close(restore,submitting){
             if(done)return;
@@ -1328,6 +1328,19 @@
     // Preserve both directions within the selected run. Missing or unavailable
     // episodes must not silently advance the player into a later block.
     function continuousQueue(selected,items,files,tasks){
+        // The fallback list exposes alternate encodes of the same episode.
+        // Keep the selected variant and queue one file per episode.
+        if(!tasks && selected && selected.episode!==undefined){
+            var slots=Object.create(null), order=[];
+            items.forEach(function(entry,i){
+                if(entry.season!==selected.season || entry.episode===undefined)return;
+                if(!(entry.episode in slots))order.push(entry.episode);
+                if(entry===selected || !(entry.episode in slots))slots[entry.episode]=i;
+            });
+            order.sort(function(a,b){return a-b;});
+            items=order.map(function(n){return items[slots[n]];});
+            files=order.map(function(n){return files[slots[n]];});
+        }
         function adjacent(i,j){
             return items[i].season===items[j].season && items[i].episode+1===items[j].episode;
         }
@@ -2763,6 +2776,8 @@
             }
             function answer(yes){
                 if(!ask || !alive() || busy)return;
+                if(yes && ask.token && (document.hidden || !ask.el[0].getClientRects().length ||
+                    (L.Controller.enabled && L.Controller.enabled().name!=='ln_seasons')))yes=false;
                 if(yes && ask.start)return ask.start();
                 var box=ask;ask=null;
                 box.el.remove();L.Controller.collectionSet(root);focus();
@@ -3036,6 +3051,7 @@
                     close();back(where);refresh(function(){invalidate();});
                     note('Раздача больше не найдена');return;
                 }
+                root.find('.ln-device').toggle(!picker && useSmb(tasks[0]));
                 solo=!tv && tasks.length===1;
                 if(!structural && !tiles && !page){if(connectionChanged)describe();return;}
                 if(tiles && !structural)groups.forEach(updateVariants);
@@ -3047,6 +3063,16 @@
                 }
                 groups=fresh;
                 at=old?locate(groups,'number',old.number):0;
+                var focused=structural && !page && !top && old && old.items[oldIndex] && old.items[oldIndex].best;
+                var moved=-1;
+                if(focused)groups.some(function(group,n){
+                    return group.items.some(function(it,j){
+                        if(!it.variants || !it.variants.some(function(v){
+                            return v.t.hash===focused.t.hash && v.f.id===focused.f.id;
+                        }))return false;
+                        at=n;moved=j;return true;
+                    });
+                });
                 g=groups[at];
                 var newTabs=prev.length!==groups.length || prev.some(function(o,i){
                     return o.number!==groups[i].number || (o.number<0 && o.items.length!==groups[i].items.length);
@@ -3055,6 +3081,7 @@
                     tab=oldTab<prev.length?locate(groups,'number',prev[oldTab].number):groups.length+oldTab-prev.length;
                     buildTabs();
                 }
+                if(moved>=0)tab=at;
                 if(!page && !g)return releases();
                 if(page){
                     if(newTabs)page.tab=tv?groups.length:0;
@@ -3099,8 +3126,8 @@
                     return;
                 }
                 if(tv && !picker)requestCalendar(key,g.number,true);
-                if(newTabs || !old || old.items.length!==g.items.length || old.items.some(function(it,i){return it.id!==g.items[i].id;})){
-                    index=old?locate(g.items,'id',old.items[oldIndex].id):0;
+                if(newTabs || (moved>=0 && (old.number!==g.number || moved!==oldIndex)) || !old || old.items.length!==g.items.length || old.items.some(function(it,i){return it.id!==g.items[i].id;})){
+                    index=moved>=0?moved:old && old.items[oldIndex]?locate(g.items,'id',old.items[oldIndex].id):0;
                     fill();focus();return;
                 }
                 // Keep the same DOM nodes, scroll offset and remote focus during downloads.
