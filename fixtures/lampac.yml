@@ -150,7 +150,7 @@ services:
         exec nginx -e stderr -c /tmp/lampa.conf -g 'daemon off;'
 
   lampa-nas:
-    image: alekshas/lampa-nas:2.0.0-beta.19
+    image: alekshas/lampa-nas:2.0.0-beta.20
     labels:
       com.centurylinklabs.watchtower.enable: "false"
     restart: unless-stopped

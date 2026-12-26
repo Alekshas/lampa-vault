@@ -130,6 +130,16 @@ class Test(unittest.TestCase):
         self.assertNotIn('selectionStuck',done['items'][0])
         self.assertEqual(done['pendingBytes'],0)
 
+    def test_webui_selection_invalidates_library_without_state_change(self):
+        self.stale_seed()
+        self.assertEqual(b.dispatch('list',{})['pendingBytes'],0)
+        self.fs[1]['priority']=1
+        self.assertTrue(b.dispatch('files',dict(hash=h))['selectionStuck'])
+        self.assertEqual(b.dispatch('list',{})['pendingBytes'],6)
+        self.fs[1]['priority']=0
+        self.assertNotIn('selectionStuck',b.dispatch('files',dict(hash=h)))
+        self.assertEqual(b.dispatch('list',{})['pendingBytes'],0)
+
     def test_release_diagnostics(self):
         b.dispatch('add',dict(uri=uri,key='ln-tv-123',pick=False))
         def live(**values):

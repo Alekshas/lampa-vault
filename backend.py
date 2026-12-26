@@ -312,13 +312,18 @@ def selection_totals(t, manifest=None):
     for f in manifest:
         if f['priority']>0:
             size += f['size']
-            if f['progress']<1:
-                left += max(1,round(f['size']*(1-f['progress']))) if f['size'] else 0
+            if f['size'] and f['progress']<1:
+                left += max(1,round(f['size']*(1-f['progress'])))
     fields = {}
     if left and (t['state'] in SEEDING or t['progress']==1 or size>t['size'] or not remaining(t)):
         fields = dict(size=size,left=left,progress=1-left/size)
         if t['state'] in SEEDING:
             fields['selectionStuck'] = True
+    previous = totals_cache.get(h)
+    if previous and previous[2] != fields:
+        # A live file read can reveal a priority change made in WebUI while
+        # the aggregate data (and therefore the library cache key) is unchanged.
+        counts_cache.pop(h,None)
     totals_cache[h] = (stamp,time.monotonic()+(10 if fields else 120),fields)
     return fields
 
@@ -415,8 +420,12 @@ def verify_download(h, original, wanted, recover):
     for attempt in range(2):
         for n in range(5):
             t = get(h)
-            check(t and t.get('added_on')==original.get('added_on') and PICK not in flags(t),
+            check(t and t.get('added_on')==original.get('added_on'),
                   'Раздача изменилась. Откройте список заново.')
+            if PICK in flags(t):
+                check(PICK in flags(original) and n<4, 'Выбор пока не подтверждён qBittorrent')
+                time.sleep(.2)
+                continue
             if t['state'] not in SEEDING and not t['state'].startswith(('stopped','paused')):
                 break
             if n<4:
@@ -1086,7 +1095,9 @@ def zidoo_worker(host):
             failures=0
             idle=idle+1 if state=='idle' else 0
             # One grace sample covers the gap between consecutive episodes.
-            delay=(max(60,INTERVAL) if discover else None) if idle>=2 else INTERVAL
+            delay=INTERVAL
+            if idle>=2:
+                delay=60 if discover else None
         except Exception as exc:
             state='unavailable'
             failures+=1
