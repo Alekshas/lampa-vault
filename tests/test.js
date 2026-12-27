@@ -929,11 +929,12 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
             collectionSet(){},collectionFocus(el){focus=el;el.handlers['hover:focus']?.()}}};
     win={Lampa:l,jQuery:html=>new El(html),appready:true,localStorage:{getItem:k=>prefs[k],setItem:(k,v)=>prefs[k]=v},
         addEventListener:(e,fn)=>{if(e==='resize')resize=fn},removeEventListener:(e,fn)=>{if(e==='resize'&&fn===resize)resize=null}};
+    let drawerOpts;
     function runView(f){
-    vm.runInNewContext(instrument(f,'expose(openSeasons,details);L.reload=function(){refresh()};'),{window:win,document:{body:{contains:()=>true},documentElement:{style:{setProperty:(name,color)=>accent[name]=color}},addEventListener(){},removeEventListener(){}},location:{protocol:'http:',host:'nas.test'},XMLHttpRequest:Req,setInterval(){},
+    vm.runInNewContext(instrument(f,'vaultDrawer=function(o){showDrawer(o);};expose(openSeasons,details);L.reload=function(){refresh()};'),{window:win,document:{body:{contains:()=>true},documentElement:{style:{setProperty:(name,color)=>accent[name]=color}},addEventListener(){},removeEventListener(){}},location:{protocol:'http:',host:'nas.test'},XMLHttpRequest:Req,setInterval(){},
         Date:class extends Date{static now(){return now}},
         setTimeout(fn,ms){if(ms===120000){deadline=fn;return 2}timer=fn;return 1},
-        clearTimeout(id){if(id===2)deadline=null;else timer=null},expose:(fn,d)=>{open=fn;openDetails=d}});
+        clearTimeout(id){if(id===2)deadline=null;else timer=null},showDrawer:o=>drawerOpts=o,expose:(fn,d)=>{open=fn;openDetails=d}});
     }
     runView(f);
     const grid=()=>root.find('.ln-tiles'), mode=()=>grid().attr('data-mode'), press=()=>focus.handlers['hover:enter']();
@@ -973,8 +974,9 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     assert.equal(accent['--ln-resume-accent'],'#f0c5ef');
     assert.equal(root.attr('data-theme'),'2');assert.equal(mode(),'releases');
     controller.up();controller.left();assert.equal(mode(),'episodes');controller.left();controller.down();
-    assert.equal(tile(),'Серия 1');focus.handlers['hover:long']();assert.equal(mode(),'history');
-    controller.back();assert.equal(mode(),'episodes');controller.back();assert.ok(root.removed);
+    assert.equal(tile(),'Серия 1');focus.handlers['hover:long']();assert.equal(mode(),'episodes');
+    assert.equal(drawerOpts.rows[0].title,'Смотреть');
+    drawerOpts.cancel();assert.equal(mode(),'episodes');controller.back();assert.ok(root.removed);
     const film=sample[2], file=film.files[0];film.progress=.08;file.progress=.098;file.url='';
     open(cinema.key,'content',null,null,true);assert.equal(mode(),'film');
     assert.equal(root.attr('data-view'),'film');

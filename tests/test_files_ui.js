@@ -1,0 +1,82 @@
+'use strict';
+const assert=require('node:assert/strict'), vm=require('node:vm'), fs=require('node:fs');
+const instrument=require('./harness');
+const events=[], key='ln-tv-42', hash='a'.repeat(40);
+let api, metadata;
+function endpoint(route,data,done){
+    events.push({route,...structuredClone(data)});
+    if(route==='add')return done({hash,pick:true,selection:'fixture'});
+    if(route==='files')return done(metadata);
+    if(route==='discard'||route==='choose')return done({ok:true});
+    assert.fail('Unexpected endpoint '+route);
+}
+vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'),`
+    L={Activity:{active:function(){return null;}},Controller:{toggle:function(){}},Noty:{show:function(){}}};
+    customServer='http://torrserver.invalid';
+    call=endpoint;
+    refresh=function(){};
+    expose({seasonGroups,groupRows,summary,continuation,watchTracks,restoreFile,seasonQueue});
+`,true),{window:{},location:{protocol:'http:',host:'vault.invalid'},endpoint,expose:x=>api=x,setTimeout,clearTimeout});
+
+const file=(id,name)=>({id,name,video:true,priority:1,archived:true,online:true,size:1200,url:'',progress:0});
+const source={hash,key,name:'Release',state:'archived',archived:true,restorable:true,
+    files:[file(0,'S02E03.mkv'),file(1,'S02E04.mkv')],
+    history:{0:{rev:1,percent:100,duration:1440},1:{rev:2,percent:51,time:728,duration:1440}}};
+source.watch=api.summary(source,true);
+const point=api.continuation([source]);
+assert.equal(point.id,1);
+assert.equal(point.online,true);
+assert.equal(point.time,728);
+const group=api.seasonGroups([source])[0];
+assert.equal(group.number,2);
+assert.equal(group.ready,0);
+assert.equal(api.seasonQueue(group,group.items[1].best,'Demo').items.length,0);
+const alternate={...source,hash:'d'.repeat(40),state:'downloading',archived:false,history:{},
+    files:[{...source.files[1],archived:false,progress:.4}]};
+assert.equal(api.seasonGroups([source,alternate])[0].items[1].best.t,alternate);
+alternate.files[0].url='/ready';
+assert.equal(api.seasonGroups([alternate,source])[0].items[1].best.t,alternate);
+
+// A restored single episode must not hide the rest of the saved release.
+const partial={...source,archived:false,state:'stalledUP',files:[
+    {...source.files[0],archived:false,online:false,progress:1,url:'/ready'},
+    {...source.files[1],priority:0}, {...file(2,'S02E05.mkv'),archived:false,priority:0}
+]};
+const mixed=api.seasonGroups([partial])[0];
+assert.deepEqual(Array.from(mixed.items,it=>it.episode),[3,4]);
+assert.equal(mixed.ready,1);
+assert.equal(api.continuation([partial]).time,728);
+const catalog={...partial,files:undefined,tracks:[{id:0,name:'S02E03.mkv',ready:true}],extras:partial.files.slice(1)};
+assert.equal(api.watchTracks(catalog).length,2);
+assert.equal(api.continuation([catalog]).time,728);
+
+// Unnumbered files retain their absolute file identities and independent row boundaries.
+const a={...source,files:[file(0,'След.3588.mkv'),file(1,'След.3589.mkv')]};
+const b={...source,hash:'b'.repeat(40),history:{},files:[file(0,'След.3590.mkv')]};
+const other=api.seasonGroups([a,b])[0];
+assert.equal(other.number,-1);
+assert.equal(api.continuation([a,b]).hash,a.hash);
+const lines=api.groupRows(other,5);
+assert.equal(lines[0].end,1);
+assert.equal(lines[2].start,2);
+assert.equal(api.groupRows(other,1)[1].start,1);
+const movie={...a,key:'ln-movie-12',files:[file(1,'Film.mkv')]};
+assert.equal(api.summary(movie,true).resume.online,true);
+
+// Neither a private source nor one with a different manifest may auto-play or select anything.
+const unavailable={...a,restorable:false,files:a.files.map(f=>({...f,online:false}))};
+assert.equal(api.continuation([unavailable]),undefined);
+api.restoreFile(unavailable,unavailable.files[0],'content');
+assert.equal(events.length,0);
+const identity={id:1,name:'S02E04.mkv',size:1200};
+const selection={hash,ids:[1],selection:'fixture',restore:identity};
+const add={route:'add',archive:hash,key,pick:true,restore:identity};
+metadata={hash,key,pick:true,state:'stoppedDL',files:[{...identity,video:true}]};
+api.restoreFile(source,source.files[1],'content');
+assert.deepEqual(events.splice(0),[add,{route:'files',hash,selection:'fixture'},{route:'choose',...selection}]);
+metadata.files[0].name='Different.mkv';
+api.restoreFile(source,source.files[1],'content');
+assert.deepEqual(events.splice(0).map(e=>e.route),['add','files','discard']);
+api.restoreFile(partial,partial.files[1],'content');
+assert.deepEqual(events.splice(0),[{route:'choose',...selection,selection:undefined}]);
+console.log('Saved sources, partial restore, exact selection, cancellation and grouped file rows OK');

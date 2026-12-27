@@ -283,7 +283,7 @@ function historyActions(key,t,f){
     var card, choices=[], p=saved(t,f);
     try{card=L.Storage.get(cardSlot(key),'{}').data;}catch(e){}
     var old=oldProgress(t,f,card);
-    if(old)choices.push({action:'import',value:old,title:'Взять из истории Lampa',subtitle:progressText(old)});
+    if(old && !savedSource(t,f))choices.push({action:'import',value:old,title:'Взять из истории Lampa',subtitle:progressText(old)});
     if(!finished(p))choices.push({action:'done',value:normalized(100,p.duration,p.duration),title:'Отметить просмотренным'});
     if(started(p))choices.push({action:'reset',value:normalized(0,0,0),title:'Сбросить прогресс',subtitle:'Только этот файл · на всех устройствах NAS'});
     return choices;
@@ -529,7 +529,7 @@ function prepareOnline(t,f,box,done,fail){
         clearTimeout(timer);
         clearTimeout(deadline);
         var match=torrentFile(f,result.file_stats);
-        if(!match)return error('Не удалось точно определить серию в TorrServer. Дождитесь загрузки.');
+        if(!match)return error('Не удалось точно определить файл в TorrServer.');
         function launch(latest){
             if(!valid())return error(unavailable);
             if(latest.ready)return done();

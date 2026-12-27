@@ -12,10 +12,11 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
     function merge(old,fresh,changes){
         if(old===fresh)return old;
         if(!old || old.name!==fresh.name || old.season!==fresh.season ||
+            old.archived!==fresh.archived || old.restorable!==fresh.restorable ||
             old.files.length!==fresh.files.length || old.files.some(function(f,i){
                 var next=fresh.files[i];
                 return f.id!==next.id || f.name!==next.name || f.video!==next.video ||
-                    f.priority!==next.priority || f.size!==next.size;
+                    f.priority!==next.priority || f.size!==next.size || f.archived!==next.archived;
             })){
             changes.structure=true;
             return fresh;
@@ -87,7 +88,8 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
                     old.state===row.state && old.progress===row.progress && old.size===row.size &&
                     old.name===row.name && old.failure===row.failure && old.selectionStuck===row.selectionStuck &&
                     old.recoveryRequired===row.recoveryRequired && old.startPending===row.startPending &&
-                    (old.state==='error' || old.state==='missingFiles' ||
+                    old.archived===row.archived && old.restorable===row.restorable &&
+                    (old.archived || old.state==='error' || old.state==='missingFiles' ||
                      (old.files.length && !old.files.some(function(f){return f.video && f.priority && !f.url;})))){
                     if(old.speed!==row.speed){
                         changes.label=true;
@@ -113,7 +115,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
             tasks.length=updated.length;
             paint(!!(changes.structure || changes.tiles || changes.label),false,changes.structure,!!changes.tiles);
             if(rest && !stopped && canIdle() && tasks.length && tasks.every(function(t){
-                return t.progress===1 && !changing(t) && t.files.length &&
+                return t.archived || t.progress===1 && !changing(t) && t.files.length &&
                     !t.files.some(function(f){return f.video && f.priority && !f.url;});
             })){
                 rest.wakeGrid=wake;
@@ -125,7 +127,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
             if(!valid())return;
             instance=res.instance;
             if(budget && budget(res) && tasks.some(function(t){return t.failure==='space' || t.failure==='full' || t.selectionStuck;}))changes.label=true;
-            rows=res.items.filter(function(r){return (r.key || 'hash-'+r.hash)===key;});
+            rows=res.items.concat(res.archives||[]).filter(function(r){return (r.key || 'hash-'+r.hash)===key;});
             next();
         },fail);
     }
@@ -162,9 +164,42 @@ function spoilerMask(rows,season){
     }
     return function(n){return n>current && !seen[n];};
 }
+// Recreate one exact file. The temporary metadata selection never requests
+// the whole torrent, even if the tracker metadata is no longer available.
+function restoreFile(t,f,where){
+    if(preview || !savedSource(t,f) || t.archived && !t.restorable)return note('Найдите другую раздачу');
+    if(pending)return note('Дождитесь завершения запроса');
+    var h=t.hash, current=beginOpening(), selection, target={id:f.id,name:f.name,size:f.size};
+    function fail(msg){
+        pending=false;
+        if(selection)cancelSelection(h,selection);
+        if(current()){back(where);note(msg);}
+    }
+    function choose(row){
+        if(!current()){if(selection)cancelSelection(h,selection);return;}
+        if(row.hash!==h || row.key!==t.key || !!row.pick!==!!selection ||
+            !row.files.some(function(file){
+                return file.video && file.id===target.id && file.name===target.name && file.size===target.size;
+            }))return fail('Файл в раздаче изменился. Выберите его заново.');
+        pending=true;
+        call('choose',{hash:h,ids:[target.id],selection:selection,restore:target},function(result){
+            pending=false;
+            if(current()){back(where);note(selectionMessage(result));}
+            refresh(function(){invalidate();});
+        },fail);
+    }
+    if(!t.archived)return choose(t);
+    pending=true;
+    call('add',{archive:h,key:t.key,pick:true,restore:target},function(row){
+        pending=false;
+        if(row.hash!==h || !row.pick || !row.selection)return fail('Раздача изменилась. Откройте список заново.');
+        selection=row.selection;
+        waitForFiles(h,selection,where,choose,fail,current);
+    },fail);
+}
 function openSeasons(key,where,resume,remembered,startTasks,picker,restart,suggestion){
     if(closeSeries)closeSeries();
-    var rows=matches(key), tasks=[], owns=beginOpening();
+    var rows=fileMatches(key), tasks=[], owns=beginOpening();
     var title=key.indexOf('ln-tv-')===0?'Все серии':'Раздачи NAS', warning='', active=L.Activity.active(), pos=0;
     var movie=active && (active.movie || active.card);
     if(movieKey(movie)===key)title=movie.title||movie.name||title;
@@ -219,11 +254,11 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             next();
         },function(msg){warning=msg;next();});
     }
-    function start(group,v,fresh){
+    function start(group,v,fresh,fromStart){
         var q=seasonQueue(group,v,title);
         if(!q.selected)return fail('Серия пока недоступна');
         var valid=fresh && q.tasks.every(function(task){return task.instance===v.t.instance;});
-        (valid?playReady:playSelection)(q.selected,q.items,where,v.t,q.files,q.tasks,fresh && restart);
+        (valid?playReady:playSelection)(q.selected,q.items,where,v.t,q.files,q.tasks,fromStart || fresh && restart);
     }
     function displayGroups(){
         var groups=seasonGroups(tasks);
@@ -234,7 +269,9 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         var g=groups[at], col=4, top=false, tab=at, closed=false;
         var root=jq('<div class="ln-episodes" role="dialog" aria-modal="true" aria-labelledby="ln-heading"><div class="ln-sheet"><div class="ln-header"><button type="button" class="ln-back" aria-label="Назад" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4l-8 8 8 8"/></svg></button><strong id="ln-heading"></strong><small class="ln-device"></small><span></span></div><div class="ln-tabs"></div><div class="ln-tiles"></div><div class="ln-foot"></div></div></div>').appendTo('body');
         var tabs=root.find('.ln-tabs'), grid=root.find('.ln-tiles'), foot=root.find('.ln-foot');
-        var stopWatch, offline=false, hideStill;
+        var sourceInfo=jq('<div class="ln-link-note"><b></b><small></small></div>');
+        if(sourceInfo.insertBefore)sourceInfo.insertBefore(foot);
+        var stopWatch, offline=false, hideStill, drawerOpen=false, dismissDrawer, cells=[], fileRows=[];
         var stillMarkup='<img alt="" loading="lazy" decoding="async"><div class="ln-shade"></div>';
         function paintStill(cell,path){
             var previous=cell.data('lnStill');
@@ -257,7 +294,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             return !closed;
         }
         function goBack(){
-            if(busy || !alive())return;
+            if(busy || drawerOpen || !alive())return;
             if(ask)answer(false);else if(page)page.back();else exit();
         }
         // Mouse/touch users have no remote. Keep Back outside the TV focus order.
@@ -270,6 +307,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             col=page?Math.min(page.columns,episodeColumns()):episodeColumns();
             if(page && /^(task|releases|history|variants)$/.test(page.mode) && window.innerWidth<520)col=1;
             grid.css('grid-template-columns','repeat('+col+', minmax(0,1fr))');
+            fileRows=!page && g && g.number<0?groupRows(g,col):[];
         }
         function resize(){
             if(closed)return;
@@ -293,6 +331,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(window.removeEventListener)window.removeEventListener('resize',resize);
             if(window.removeEventListener)window.removeEventListener('keydown',restoreControl,true);
             closed=true;
+            if(dismissDrawer)dismissDrawer(false);
             if(ask && ask.stop)ask.stop();
             if(stopWatch)stopWatch();
             leavePicker();
@@ -340,7 +379,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 busy=false;
                 if(!alive())return;
                 close();invalidate();
-                if(matches(key).length)openSeasons(key,where,null,null,true);
+                if(fileMatches(key).length)openSeasons(key,where,null,null,true);
                 else back(where);
             },function(msg){busy=false;if(!closed){describe();note(msg);}});
         }
@@ -379,7 +418,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 if(o.kind)cell.addClass(o.kind);
                 paintOption(cell,o);
                 bind(cell,false,i,function(){if(!busy && page && page.items[i]===o)o.run();});
-                if(o.hash)cell.on('hover:long',function(){if(alive() && !ask && !busy && o.more)o.more();});
+                if(o.hash || o.more)cell.on('hover:long',function(){if(alive() && !ask && !busy && !drawerOpen && o.more)o.more();});
             });
             grid.scrollTop(0);
             L.Controller.collectionSet(root);
@@ -402,9 +441,17 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 save();
                 return part.title+(part.items.length===1?' · Серия ':' · Серии ')+ranges.join(', ');
             });
-            return parts.join(' / ') || torrentLabel(t);
+            return parts.length===1 && parts[0]==='Другие файлы'?sourceName(t.name,t.files[0] && t.files[0].name):parts.join(' / ') || torrentLabel(t);
         }
         function optionTask(t,i,knownTitle){
+            if(t.archived){
+                var saved=card(knownTitle || releaseTitle(t),t.name,function(){
+                    taskIndex=i;taskPage(t.hash);
+                },'ln-release','ОК — открыть список файлов');
+                saved.meta='Сохранённая раздача';
+                saved.hash=t.hash;
+                return saved;
+            }
             var files=t.files.filter(function(f){return f.video && f.priority;});
             var ready=files.filter(function(f){return f.url;}).length;
             var other=t.files.filter(function(f){return f.video && !f.priority;}).length;
@@ -447,7 +494,19 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             var t=currentTask(h);
             if(!alive())return;
             if(!t)return releases();
-            var options=[], files=t.files.filter(function(f){return f.video && f.priority;}).sort(sortFiles);
+            var options=[], files=t.files.filter(visibleVideo).sort(sortFiles);
+            if(t.archived){
+                files.forEach(function(f){
+                    var item=card(caption(t,f) || f.name.split('/').pop(),status({t:t,f:f}),function(){
+                        startVariant(h,f.id);
+                    },'ln-file',f.name);
+                    item.more=function(){fileMenu(h,f.id);};
+                    options.push(item);
+                });
+                options.push(card('Найти другую раздачу','',searchFiles));
+                panel('Сохранённая раздача · '+t.name,options,solo?exit:releases,'archive',2,0,keepTop);
+                return;
+            }
             var film=!tv && files.length===1;
             var retry=retryLabel(t);
             if(retry)options.push(card(retry,releaseStatus(t)+' · '+pct(t.progress),function(){
@@ -473,10 +532,12 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 var o=card(info.episode===undefined?f.name.split('/').pop():'Серия '+info.episode,
                     status(v)+'   ·   '+bytes(f.size),function(){
                         var actual=findFile(h,f.id);
+                        if(actual && savedSource(actual.t,actual.f))return startVariant(h,f.id);
                         if(!actual || !actual.f.url){note('Файл пока недоступен');return;}
                         close();var item={title:safe(title),url:origin+actual.f.url};playSelection(item,[item],where,actual.t,[actual.f]);
                     },'ln-file',f.name);
                 o.file=f.id;o.owner=h;
+                if(savedSource(t,f))o.more=function(){fileMenu(h,f.id);};
                 if(info.season!==undefined)o.name='С'+info.season+' · '+o.name;
                 if(film){
                     o.kind='ln-film';
@@ -502,12 +563,22 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             var t=currentTask(h), f=t && t.files.filter(function(x){return x.id===id;})[0];
             if(f)return {t:t,f:f};
         }
+        function searchFiles(){findRelease(key,L.Activity.active(),exit);}
+        function offerSearch(msg,label){
+            var box=choiceBox(root,'Найти другую раздачу?',label,msg,'Найти',function(yes){
+                if(ask===box)answer(yes);
+            },true);
+            box.el.addClass('ln-online');
+            box.start=function(){answer(false);searchFiles();};
+            ask=box;
+            L.Controller.collectionSet(ask.el);askFocus(0);
+        }
         function offerOnline(group,it,v,fromStart){
             if(!alive() || ask || busy || picker || !canStream(v.f))return;
             var f=v.f, t=v.t, p=saved(t,f);
             var label=group.title+' · '+it.label;
             var detail=!fromStart && p.time && !finished(p)?'Продолжить с '+clock(p.time):status(v);
-            var box=choiceBox(root,'Воспроизвести через TorrServer?',label,detail,'Да',function(yes){
+            var box=choiceBox(root,'Воспроизвести через TorrServer?',title+' · '+label,detail,'Да',function(yes){
                 if(ask===box)answer(yes);
             },true);
             box.el.addClass('ln-online');
@@ -532,23 +603,78 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     playReady(entry,[entry],where,{hash:t.hash,history:auth.history},[f],null,fromStart,
                         {session:session,proof:auth.proof});
                 },function(msg){
-                    if(current()){answer(false);note(msg);}
+                    if(!current())return;
+                    answer(false);
+                    if(savedSource(t,f))offerSearch(msg,label);
+                    else note(msg);
                 });
             };
             L.Controller.collectionSet(ask.el);askFocus(0);
         }
-        function startVariant(h,id){
-            if(!alive())return;
+        function withVariant(h,id,found){
+            if(!alive() || busy || drawerOpen || ask)return;
             groups.some(function(group){
                 return group.items.some(function(it){
                     return it.variants.some(function(v){
                         if(v.t.hash!==h || v.f.id!==id)return false;
-                        if(v.f.url){close();start(group,v);}
-                        else if(tv && canStream(v.f))offerOnline(group,it,v,false);
-                        else note(problem(v.t)?recovery(v.t):status(v));
+                        found(group,it,v);
                         return true;
                     });
                 });
+            });
+        }
+        function startVariant(h,id,fromStart){
+            withVariant(h,id,function(group,it,v){
+                if(v.f.url){close();start(group,v,false,fromStart);}
+                else if((tv || savedSource(v.t,v.f)) && canStream(v.f))offerOnline(group,it,v,fromStart);
+                else if(savedSource(v.t,v.f))searchFiles();
+                else note(problem(v.t)?recovery(v.t):status(v));
+            });
+        }
+        function fileMenu(h,id){
+            withVariant(h,id,function(group,it,v){
+                var f=v.f, t=v.t, p=saved(t,f), archived=savedSource(t,f);
+                var resume=p.time && !finished(p), opts=[], extra=group.number<0;
+                function row(icon,label,fn,hint){
+                    opts.push({icon:icon,title:label,subtitle:hint,run:function(){
+                        drawerOpen=false;
+                        if(alive()){focus();fn();}
+                    }});
+                }
+                if(f.url || canStream(f)){
+                    row(f.url?vaultIcons.play:vaultIcons.stream,resume?'Продолжить':finished(p)?'Смотреть заново':'Смотреть',
+                        function(){startVariant(h,id);},resume?clock(p.time):'');
+                    if(resume)row(vaultIcons.restart,'Начать сначала',function(){startVariant(h,id,true);});
+                }
+                if(!preview && archived && (t.restorable || f.archived && !t.archived)){
+                    row(vaultIcons.download,'Скачать на NAS',function(){
+                        if(pending)return note('Дождитесь завершения запроса');
+                        exit();restoreFile(t,f,where);
+                    },volume(f.size));
+                }
+                if(!preview && (f.url || archived))historyActions(key,t,f).forEach(function(choice){
+                    var label=choice.action==='done' && !extra?'Отметить просмотренной':choice.title;
+                    row(choice.action==='done'?vaultIcons.check:vaultIcons.restart,label,function(){
+                        busy=true;
+                        changeHistory(t,f,choice,function(){
+                            busy=false;
+                            if(!alive())return;
+                            if(page)taskPage(h,false,id);
+                            else repaint(true,offline,false,true);
+                        },function(msg){busy=false;if(alive())note(msg);});
+                    },choice.action==='import'?choice.subtitle:'');
+                });
+                if(!page)row(vaultIcons.disk,'К раздаче',function(){
+                    rememberOrigin();
+                    taskIndex=tasks.indexOf(t);
+                    taskPage(h,false,id);
+                });
+                row(vaultIcons.search,'Найти другую раздачу',searchFiles);
+                if(vaultPanel)return;
+                drawerOpen=true;
+                dismissDrawer=vaultDrawer({title:extra?it.label:title,subtitle:extra?sourceName(t.name,f.name):group.title+' · '+it.label,
+                    rows:opts,cancel:function(){drawerOpen=false;if(alive())focus();},
+                    closed:function(){drawerOpen=false;dismissDrawer=null;}});
             });
         }
         function pickMore(h,fromTask,proposed){
@@ -618,7 +744,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 if(!alive() || page!==view || section<0)return;
                 var slot=calendars[key+':'+sections[section].number], data=slot && slot.data;
                 var stills=data && data.stills || {};
-                var mask=spoilerMask(picker?matches(key):tasks,sections[section].number);
+                var mask=spoilerMask(picker?fileMatches(key):tasks,sections[section].number);
                 view.items.forEach(function(o,i){
                     if(!o.episode)return;
                     var cell=grid.children().eq(i);
@@ -752,37 +878,19 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(offset<980)items.push(card('Далее','',function(){assign(h,offset+20);}));
             panel('Раздача '+(tasks.indexOf(selectedTask)+1)+' · '+releaseTitle(selectedTask),items,prev,'assign',4);
         }
-        function editWatch(i){
-            if(page || !g.items[i] || !g.items[i].best)return;
-            var v=g.items[i].best, t=v.t, f=v.f;
-            if(!f.url)return note('Файл пока недоступен');
-            function prev(){season(at,false);}
-            var opts=[card('Назад',g.items[i].label,prev)];
-            historyActions(key,t,f).forEach(function(choice){
-                var title=choice.action==='done'?'Отметить просмотренной':choice.title;
-                opts.push(card(title,choice.action==='import'?choice.subtitle:'Эта серия · на всех устройствах NAS',function(){
-                    if(!alive() || busy)return;
-                    busy=true;
-                    changeHistory(t,f,choice,function(){
-                        busy=false;
-                        if(alive()){groups=displayGroups();g=groups[at];prev();}
-                    },function(msg){busy=false;if(alive())note(msg);});
-                }));
-            });
-            panel(g.items[i].label,opts,prev,'history',2);
-        }
         function select(i){
             if(!alive() || page || busy)return;
             index=i;
             var it=g.items[i];
             if(it.air){
                 if(!it.air.aired)return note(it.label+' · '+airLabel(it.air.date));
-                return findRelease(key,L.Activity.active(),exit);
+                return searchFiles();
             }
             if(it.variants.length===1)return startVariant(it.best.t.hash,it.best.f.id);
             panel(it.label,it.variants.map(function(v){
                 var option=card(v.f.name.split('/').pop(),status(v)+' · '+bytes(v.f.size),function(){startVariant(v.t.hash,v.f.id);},'',releaseName(v.t)+' · '+v.f.name);
                 option.meta=releaseName(v.t);
+                option.more=function(){fileMenu(v.t.hash,v.f.id);};
                 return option;
             }),function(){season(at,false);},'variants',2);
         }
@@ -811,6 +919,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         function status(v){
             var f=v.f;
             if(f.url)return progressText(saved(v.t,f))||'▶ Смотреть';
+            if(savedSource(v.t,f))return canStream(f)?progressText(saved(v.t,f))||'TorrServer':'Найти раздачу';
             var info=transfer(v.t);
             if(info.kind==='error')return (f.progress===1?'Недоступно': 'Ошибка')+' · '+pct(f.progress);
             if(info.kind==='checking')return 'Проверка файла';
@@ -821,7 +930,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         }
         function highlight(){
             if(!alive())return;
-            var elem=top?tabs.children().eq(tab):grid.children().eq(index);
+            var elem=top?tabs.children().eq(tab):page?grid.children().eq(index):cells[index];
             root.find('.ln-hot').removeClass('ln-hot');
             elem.addClass('ln-hot');
             domFocus(elem);
@@ -833,11 +942,14 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             }
             if(top)return describe();
             var edge=b.top+6;
+            if(!page && g.number<0 && (!index || g.items[index-1].best.t!==g.items[index].best.t))
+                edge+=elem[0].offsetHeight*.43 || 0;
             view.scrollTop+=a.top<edge?a.top-edge:Math.max(0,a.bottom-b.bottom+6);
             describe();
         }
         function describe(){
             foot.toggleClass('ln-other-hint',!!(!page && g && g.number<0));
+            sourceInfo.toggle(false);
             if(offline){foot.text('Нет связи с NAS. Повтор через 15 с');return;}
             if(page){
                 if(page.mode==='more'){
@@ -848,14 +960,33 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 return;
             }
             var item=g.items[index], v=item.best;
+            if(!top && item.air && item.air.aired && !item.fresh){
+                sourceInfo.find('b').text(item.label);
+                sourceInfo.find('small').text('Для этой серии нет сохранённой раздачи.');
+                sourceInfo.toggle(true);
+            }
+            if(!top && v && savedSource(v.t,v.f) && item.variants.length===1){
+                var p=saved(v.t,v.f), can=canStream(v.f), pointText=p.time && !finished(p)?clock(p.time):'';
+                var actionLabel=can?(pointText?'Продолжить с '+pointText:'Смотреть')+' через TorrServer':'Найти раздачу';
+                if(g.number>=0){
+                    sourceInfo.find('b').text(item.label+(pointText?' · '+pointText+(p.duration?' из '+clock(p.duration):''):''));
+                    sourceInfo.find('small').text(can?'Файл удалён. Раздача сохранена.':v.f.online?'Настройте TorrServer или найдите другую раздачу.':'У этой серии нет доступного источника.');
+                    sourceInfo.toggle(true);
+                }
+                return footerAction(actionLabel,g.number<0?v.f.name:sourceName(v.t.name,v.f.name));
+            }
             if(g.number<0){
                 if(top)return foot.text('← →  Выбрать вкладку    ·    ↓  Перейти к файлам');
+                if(v.f.url){
+                    var playback=saved(v.t,v.f);
+                    return footerAction(finished(playback)?'Смотреть заново':playback.time?'Продолжить с '+clock(playback.time):'Смотреть',v.f.name);
+                }
                 return foot.text(releaseName(v.t)+'\n'+v.f.name+(problem(v.t)?' · '+problem(v.t):''));
             }
             if(!top && item.air){
                 if(item.air.aired){
                     var title=item.fresh?'Вышла '+item.episode+'-я серия':item.label;
-                    var hint=' · На NAS пока нет · ОК — найти раздачу';
+                    var hint=' · ОК — найти раздачу';
                     if(item.fresh && foot.html)return foot.html('<span class="ln-new">'+safe(title)+'</span>'+hint);
                     return foot.text(title+hint);
                 }
@@ -870,14 +1001,17 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 var point=saved(v.t,v.f);
                 var action=finished(point)?'Смотреть заново':point.time?'Продолжить с '+clock(point.time):'Смотреть';
                 var info=[v.f.size?bytes(v.f.size).replace('.',','):'',point.duration?clock(point.duration):''].filter(Boolean).join(' · ');
-                if(typeof foot.html==='function')return foot.html('<strong>▶  '+action+'</strong>　·　'+safe(item.label)+
-                    '　·　Удерживайте ОК для отметки<span>'+safe(info)+'</span>');
+                return footerAction(action,item.label+' · '+info);
             }
-            foot.text(top?'← →  Выбрать вкладку    ·    ↓  Перейти к сериям':(index+1)+' / '+g.items.length+'   ·   '+(v.f.url?'Удерживайте ОК для отметки   ·   ':'')+v.f.name.split('/').pop());
+            foot.text(top?'← →  Выбрать вкладку    ·    ↓  Перейти к сериям':(index+1)+' / '+g.items.length+'   ·   '+v.f.name.split('/').pop());
+        }
+        function footerAction(label,note){
+            if(typeof foot.html!=='function')return foot.text(label+' · '+note);
+            foot.html('<div class="ln-keys"><strong><kbd>ОК</kbd>'+safe(label)+'</strong><em>'+safe(note)+'</em><span><kbd>Долгое ОК</kbd>Действия</span></div>');
         }
         function focus(){
-            if(!alive() || ask)return;
-            var elem=top?tabs.children().eq(tab):grid.children().eq(index);
+            if(!alive() || ask || drawerOpen)return;
+            var elem=top?tabs.children().eq(tab):page?grid.children().eq(index):cells[index];
             L.Controller.collectionFocus(elem,root);
             highlight();
         }
@@ -887,18 +1021,18 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             // appears beneath a stationary pointer. Only real motion may
             // move focus. Sync Navigator as well as the visible highlight.
             node.on('mousemove',function(e){
-                if(!alive() || ask || busy || (pointerX===e.clientX && pointerY===e.clientY))return;
+                if(!alive() || ask || drawerOpen || busy || (pointerX===e.clientX && pointerY===e.clientY))return;
                 pointerX=e.clientX;pointerY=e.clientY;
                 if(top===header && (header?tab:index)===i)return;
                 L.Controller.collectionFocus(node,root);
             }).on('hover:focus',function(){
-                if(!alive() || ask || busy)return;
+                if(!alive() || ask || drawerOpen || busy)return;
                 if(header && !top)rememberOrigin();
                 if(!header && (top || i!==index))preferred=ascent=null;
                 top=header;
                 if(top){if(tab!==i){tab=i;changeTab(i);}}else index=i;
                 highlight();
-            }).on('hover:enter',function(){if(alive() && !ask && !busy)run();});
+            }).on('hover:enter',function(){if(alive() && !ask && !busy && !drawerOpen)run();});
         }
         function action(label,fn){
             var i=tabs.children().length;
@@ -917,12 +1051,22 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         function counts(){
             if(page)return;
             var label=g.planned?'На NAS '+g.ready+' из '+episodeCount(g.planned):'На NAS '+g.ready+' из '+g.items.length;
-            var size=0;
+            var size=0, linked=[], hasActive=false;
             g.items.forEach(function(it){
-                it.variants.forEach(function(v){size+=Math.round((v.f.size||0)*(v.f.progress||0));});
+                if(it.best && savedSource(it.best.t,it.best.f) && canStream(it.best.f))linked.push(it.episode);
+                it.variants.forEach(function(v){
+                    if(savedSource(v.t,v.f))return;
+                    hasActive=true;
+                    size+=Math.round((v.f.size||0)*(v.f.progress||0));
+                });
             });
+            if(!hasActive){
+                var first=linked[0], last=linked[linked.length-1];
+                label=linked.length && g.number>=0?
+                    (linked.length===1?'Серия '+first:last-first+1===linked.length?'Серии '+first+'–'+last:episodeCount(linked.length))+' через TorrServer':'Нет скачанных файлов';
+            }else if(g.number<0)label=counted(g.items.length,'файл','файла','файлов');
             if(size)label+=' · '+bytes(size).replace('.',',');
-            root.find('.ln-header span').addClass('ln-planned').text(label);
+            root.find('.ln-header span').toggleClass('ln-planned',hasActive).text(label);
         }
         function paintCell(cell,it){
             cell.toggleClass('ln-spoiler',!!(it.still && hideStill && hideStill(it.episode)));
@@ -939,20 +1083,28 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 cell.find('i').css('width','0%');
                 return;
             }
-            var v=it.best, p=saved(v.t,v.f), fraction=v.f.url?(finished(p)?100:p.percent):Math.floor(v.f.progress*100);
+            var v=it.best, p=saved(v.t,v.f), archive=savedSource(v.t,v.f), stream=archive && canStream(v.f);
+            var fraction=v.f.url || archive?(finished(p)?0:p.percent):Math.floor(v.f.progress*100);
             var label=it.label+(it.variants.length>1?'  ×'+it.variants.length:''), line=status(v);
             var source=it.season<0?releaseName(v.t):'';
-            if(source)line+=' · '+bytes(v.f.size);
-            var stamp=[label,line,fraction,!!v.f.url,problem(v.t),source].join('|');
+            var stamp=[label,line,fraction,!!v.f.url,problem(v.t),source,archive,stream,p.duration].join('|');
             if(cell.data('lnStamp')===stamp)return;
             if(source){
                 cell.attr('title',source+' · '+v.f.name);
                 cell.find('em').text(source);
             }
-            cell.data('lnStamp',stamp).removeClass('ln-search ln-future ln-fresh').toggleClass('ln-error',!!problem(v.t)).toggleClass('ln-wait',!v.f.url).toggleClass('ln-watched',!!v.f.url && finished(p));
+            cell.data('lnStamp',stamp).removeClass('ln-search ln-future ln-fresh')
+                .toggleClass('ln-error',!archive && !!problem(v.t)).toggleClass('ln-wait',!archive && !v.f.url)
+                .toggleClass('ln-saved-file',!!archive).toggleClass('ln-watched',!!(v.f.url || archive) && finished(p));
+            if(archive && !source && typeof cell.find('u').html==='function')
+                cell.find('u').html(stream?vaultIcons.stream:vaultIcons.search);
             cell.find('b').text(label);
             cell.attr('aria-label',label+' · '+line);
-            if(!source && v.f.url){
+            if(source && (v.f.url || archive)){
+                var duration=p.duration?clock(p.duration):'';
+                line=finished(p)?'✓ '+(duration || 'Просмотрено'):p.time?clock(p.time)+(duration?' из '+duration:''):
+                    archive?(stream?'TorrServer':'Найти раздачу'):duration || volume(v.f.size);
+            }else if(!source && (v.f.url || archive)){
                 cell.toggleClass('ln-partial',started(p) && !finished(p));
                 line=finished(p)?'✓':p.time?clock(p.time):'';
                 if(finished(p))fraction=0;
@@ -1043,14 +1195,14 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 return;
             }
             if(tv && !picker)requestCalendar(key,g.number,true);
-            if(newTabs || (moved>=0 && (old.number!==g.number || moved!==oldIndex)) || !old || old.items.length!==g.items.length || old.items.some(function(it,i){return it.id!==g.items[i].id;})){
+            if(newTabs || (moved>=0 && (old.number!==g.number || moved!==oldIndex)) || !old ||
+                (structural && g.number<0) || old.items.length!==g.items.length || old.items.some(function(it,i){return it.id!==g.items[i].id;})){
                 index=moved>=0?moved:old && old.items[oldIndex]?locate(g.items,'id',old.items[oldIndex].id):0;
                 fill();focus();return;
             }
             // Keep the same DOM nodes, scroll offset and remote focus during downloads.
-            var cells=grid.children();
             hideStill=spoilerMask(tasks,g.number);
-            g.items.forEach(function(it,i){paintCell(cells.eq(i),it);});
+            g.items.forEach(function(it,i){paintCell(cells[i],it);});
             counts();describe();
         }
         buildTabs();
@@ -1061,20 +1213,31 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             updateTab();
             counts();
             grid.empty();
+            cells=[];
             hideStill=spoilerMask(tasks,g.number);
             g.items.forEach(function(it,i){
+                if(g.number<0 && (!i || g.items[i-1].best.t!==it.best.t)){
+                    var t=it.best.t, pack=jq('<div class="ln-pack"><b></b><small></small></div>').appendTo(grid);
+                    pack.find('b').text(sourceName(t.name,it.best.f.name));
+                    pack.find('small').text(t.archived?(canStream(it.best.f)?'TorrServer':'Сохранённая раздача'):t.size?volume(t.size):'');
+                }
                 var cell=jq('<div class="selector'+(g.number<0?' ln-other':'')+'" role="button">'+
-                    (g.number<0?'<em></em>':stillMarkup)+
+                    (g.number<0?'<em></em>':stillMarkup+'<u aria-hidden="true"></u>')+
                     '<b></b><small></small><i></i></div>').appendTo(grid);
+                cells.push(cell);
                 paintCell(cell,it);
                 bind(cell,false,i,function(){select(i);});
-                cell.on('hover:long',function(){if(alive() && !busy && !ask)editWatch(i);});
+                cell.on('hover:long',function(){
+                    var v=g.items[i] && g.items[i].best;
+                    if(!page && v)fileMenu(v.t.hash,v.f.id);
+                    else if(!page && it.air && it.air.aired && !drawerOpen && !ask && !busy && alive())searchFiles();
+                });
             });
             grid.scrollTop(0);
             L.Controller.collectionSet(root);
         }
         function step(x,y){
-            if(!alive() || busy)return;
+            if(!alive() || busy || drawerOpen)return;
             if(ask){if(x)askFocus(x>0?1:0);return;}
             var count=page?page.items.length:g.items.length;
             if(top){
@@ -1085,6 +1248,22 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 top=true;tab=0;preferred=null;
             }else if(page && page.mode==='film'){
                 index=Math.max(0,Math.min(count-1,index+x+y));
+            }else if(fileRows.length && !page){
+                var line=fileRows[index], start=line.start, adjacent=fileRows[index+x];
+                if(x){
+                    preferred=ascent=null;
+                    if(adjacent && (adjacent===line || adjacent.task!==line.task))index+=x;
+                }else if(y<0 && !start){
+                    rememberOrigin();
+                    preferred=null;
+                    top=true;tab=at;
+                }else{
+                    if(y<0 && !ascent)ascent=locationOfTile();
+                    if(y>0)ascent=null;
+                    if(preferred===null)preferred=index-start;
+                    var next=fileRows[y<0?start-1:line.end+1];
+                    if(next)index=Math.min(next.start+preferred,next.end);
+                }
             }else if(y<0 && index<col){
                 rememberOrigin();
                 preferred=null;
@@ -1129,10 +1308,12 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 top=true;tab=page?page.tab:at;focus();
             }
         });
+        var targetItem=pendingPlay && g.items[index];
         L.Controller.add('ln_seasons',{toggle:function(){
                 if(!alive())return;
-                if(ask){L.Controller.collectionSet(ask.el);askFocus(0);}
-                else if(page){L.Controller.collectionSet(root);focus();}
+                if(drawerOpen){L.Controller.collectionSet(root);}
+                else if(ask){L.Controller.collectionSet(ask.el);askFocus(0);}
+                else if(page || cells.length){L.Controller.collectionSet(root);focus();}
                 else if(picker)pickMore(picker.task.hash);
                 else if(preselect)pickMore(preselect.hash,false,preselect);
                 else if(startTasks || !tv || !g){startTasks=false;releases(false);}
@@ -1141,16 +1322,16 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             left:function(){step(-1,0);},right:function(){step(1,0);},
             up:function(){step(0,-1);},down:function(){step(0,1);}});
         L.Controller.toggle('ln_seasons');
-        if(pendingPlay && !closed)offerOnline(g,g.items[index],pendingPlay,!!restart);
+        if(pendingPlay && !closed)offerOnline(g,targetItem,pendingPlay,!!restart);
         if(!picker && !preselect && tv && !closed && g){
             calendarView={key:key,paint:function(){
-                if(!alive() || busy || ask || (page && page.mode==='more'))return;
+                if(!alive() || busy || ask || drawerOpen || (page && page.mode==='more'))return;
                 repaint(true,offline,true);
             }};
             requestCalendar(key,g.number,true);
         }
         if(!picker && !closed)stopWatch=watchFiles(tasks,alive,repaint,key,function(){
-            return !busy && !ask && (!page || /^(task|releases|film)$/.test(page.mode));
+            return !busy && !ask && !drawerOpen && (!page || /^(task|releases|film)$/.test(page.mode));
         },idle,readBudget);
     }
     if(picker){

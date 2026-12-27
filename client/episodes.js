@@ -44,12 +44,16 @@ function parseSlot(t,f){
     if(!ep || n<0)return {season:-1,episode:undefined,id:t.hash+'-'+f.id};
     return {season:n,episode:ep,id:'e'+ep};
 }
+// A restored torrent may contain skipped files with a saved source. Keep
+// those visible, but never confuse them with a local download or a new pick.
+function savedSource(t,f){return !!(t.archived || f.archived);}
+function visibleVideo(f){return f.video && (f.priority || f.archived);}
 function seasonGroups(tasks){
     var buckets={}, list=[];
     tasks.forEach(function(t){
         if(t.pick)return;
         t.files.forEach(function(f){
-            if(!f.video || !f.priority)return;
+            if(!visibleVideo(f))return;
             var slot=episodeSlot(t,f), n=slot.season, ep=slot.episode;
             var group=buckets[n];
             if(!group){
@@ -73,6 +77,18 @@ function seasonGroups(tasks){
     });
     return list.sort(function(a,b){return (a.number>0?a.number:1000-a.number)-(b.number>0?b.number:1000-b.number);});
 }
+// A release heading starts a new visual grid row, even when the previous
+// row had empty slots. Map each file to its row for remote navigation.
+function groupRows(group,col){
+    var lines=[], line;
+    group.items.forEach(function(it,i){
+        var task=it.best.t;
+        if(!line || line.task!==task || i-line.start===col)line={task:task,start:i};
+        line.end=i;
+        lines.push(line);
+    });
+    return lines;
+}
 function updateVariants(g){
     g.ready=0;
     g.items.forEach(function(item){
@@ -80,7 +96,12 @@ function updateVariants(g){
         item.best=item.variants.reduce(function(a,v){
             if(!a.f.url && v.f.url)return v;
             if(v.f.url && a.f.url && saved(v.t,v.f).rev>saved(a.t,a.f).rev)return v;
-            if(!a.f.url && !v.f.url && v.f.progress>a.f.progress)return v;
+            if(!a.f.url && !v.f.url){
+                if(savedSource(a.t,a.f)!==savedSource(v.t,v.f))return savedSource(v.t,v.f)?a:v;
+                if(!!a.f.online!==!!v.f.online)return v.f.online?v:a;
+                if(saved(v.t,v.f).rev!==saved(a.t,a.f).rev)return saved(v.t,v.f).rev>saved(a.t,a.f).rev?v:a;
+                if(v.f.progress>a.f.progress)return v;
+            }
             return a;
         });
         if(item.best.f.url)g.ready++;
@@ -162,8 +183,12 @@ function caption(t,f){
     return t.key && t.key.indexOf('ln-movie-')===0?'':f.name.split('/').pop().slice(0,22);
 }
 function watchTracks(t){
-    return t.tracks || (t.files||[]).filter(function(f){return f.video && f.priority;})
-        .map(function(f){return {id:f.id,name:f.name,ready:!!f.url,online:!!f.online};});
+    if(t.tracks){
+        var savedExtras=(t.extras||[]).filter(function(f){return f.archived;});
+        return savedExtras.length?t.tracks.concat(savedExtras):t.tracks;
+    }
+    return (t.files||[]).filter(visibleVideo)
+        .map(function(f){return {id:f.id,name:f.name,ready:!!f.url,online:!!f.online,archived:!!f.archived};});
 }
 function summary(t,forCard){
     // The files response carries current history even if the card still shows an old episode.
@@ -189,14 +214,16 @@ function summary(t,forCard){
         }
     }
     // Keep a partially watched episode accessible even if a later one was marked done.
-    if(!target || !target.ready){
-        target=files.filter(function(f){var p=saved(t,f);return f.ready && started(p) && !finished(p);})
+    function available(f){return f.ready || (savedSource(t,f) && canStream(f));}
+    if(!target || !available(target)){
+        target=files.filter(function(f){var p=saved(t,f);return available(f) && started(p) && !finished(p);})
             .sort(function(a,b){return saved(t,b).rev-saved(t,a).rev;})[0];
     }
-    if(target && target.ready){
+    if(target && available(target)){
         var p=saved(t,target), label=caption(t,target);
         out.resume={hash:t.hash,id:target.id,rev:latest,
             label:[label,p.time?clock(p.time):''].filter(Boolean).join(' · ')};
+        if(!target.ready){out.resume.online=true;out.resume.time=p.time;}
     }
     return out;
 }
@@ -209,6 +236,7 @@ function nextSuggestion(rows,season,number){
         if(!t.tracks && !(t.files && t.files.length))unknown=true;
         var extras=t.extras || (t.files||[]).filter(function(f){return f.video && f.priority===0;});
         extras.forEach(function(f){
+            if(savedSource(t,f))return;
             var slot=episodeSlot(t,f);
             if(slot.season===season && slot.episode===number){
                 if(problem(t) || t.state==='moving')unknown=true;

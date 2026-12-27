@@ -1,0 +1,32 @@
+/* Saved releases use the same five-column grid and focus ring as local episodes. */
+.ln-tiles .ln-saved-file:not(.ln-spoiler) img{filter:saturate(.7) brightness(.83)}
+.ln-tiles .ln-saved-file.ln-hot:not(.ln-spoiler) img{filter:none}
+.ln-tiles .ln-saved-file.ln-partial b:before{display:none}
+.ln-tiles .ln-saved-file .ln-shade~b{left:2.16em;max-width:65%}
+.ln-tiles .ln-saved-file u{position:absolute;left:.66em;bottom:.5em;line-height:0;color:#d7e3ff}
+.ln-tiles .ln-saved-file u svg{height:1.04em;width:1.04em}
+.ln-episodes .ln-tiles.ln-frames .ln-saved-file.ln-watched i{display:none}
+.ln-link-note{flex:none;padding:1.3em 0;line-height:1.32}
+.ln-link-note b,.ln-link-note small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ln-link-note b{font-size:1.1em;font-weight:600}
+.ln-link-note small{font-size:.96em;color:#c5d0dc;margin-top:.3em}
+.ln-episodes .ln-keys{display:flex;align-items:center;gap:1em;line-height:1.7;white-space:nowrap}
+.ln-keys kbd{font-family:inherit;font-weight:600;font-size:.81em;margin-right:.65em;padding:.1em .45em .2em;border-radius:.32em;border:.08em solid #ffffff85}
+.ln-keys em{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-style:normal;color:#b9c9d6}
+.ln-keys strong{overflow:hidden;text-overflow:ellipsis}
+.ln-keys span{margin-left:auto;flex:none}
+.ln-episodes .ln-foot.ln-other-hint{min-height:0;white-space:nowrap}
+.ln-episodes[data-stills=no] .ln-tiles.ln-frames{grid-auto-rows:max-content;gap:.75em}
+.ln-pack{grid-column:1/-1;display:flex;align-items:center;line-height:1.3;gap:1em;color:#e5eaf2}
+.ln-pack:not(:first-child){margin-top:.65em}
+.ln-pack small{margin:0 0 0 auto;color:#c4cbd3}
+.ln-pack b{font-size:1.07em}
+.ln-episodes .ln-tiles .ln-other em{display:none}
+.ln-episodes .ln-tiles[data-mode=episodes] .ln-other{padding:.75em .83em;min-height:4.7em;background:#25323d;color:white;border-radius:.62em}
+.ln-episodes .ln-tiles[data-mode=episodes] .ln-other.ln-hot{background:#344555;box-shadow:0 0 0 .11em #10171d,0 0 0 .29em #fff}
+.ln-episodes .ln-other:not(.ln-error) small{color:#d2dae4;line-height:1.3;margin-top:.36em}
+.ln-episodes .ln-other.ln-watched:not(.ln-hot){background:#212d38}
+.ln-episodes .ln-other.ln-watched:not(.ln-error) small{color:#99ebbf}
+.ln-episodes .ln-tiles .ln-other i{background:var(--ln-accent)}
+@media(max-width:850px){.ln-keys em{display:none}.ln-link-note{padding:.45em 0}}
+@media(max-width:640px),(max-height:520px){.ln-keys span,.ln-episodes .ln-link-note{display:none!important}.ln-episodes .ln-tiles[data-mode=episodes] .ln-other{padding:.6em}.ln-episodes .ln-foot.ln-other-hint{white-space:normal}}

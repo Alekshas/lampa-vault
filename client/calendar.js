@@ -60,7 +60,7 @@ function splitSeasonInfo(info,ep){
     return result;
 }
 function useHints(key,hints){
-    if(!hints || !Object.keys(hints).length || !matches(key).length)return;
+    if(!hints || !Object.keys(hints).length || !fileMatches(key).length)return;
     if(JSON.stringify(seasonHints[key])===JSON.stringify(hints))return;
     seasonHints[key]=hints;
     calendarChanged(key);
@@ -154,7 +154,7 @@ function noticeFor(key){
         label:fresh.length===1?'Вышла '+fresh[0].number+'-я серия':'Новые серии · +'+fresh.length};
 }
 function calendarChanged(key){
-    if(!matches(key).length){
+    if(!fileMatches(key).length){
         if(calendarView && calendarView.key===key)calendarView.paint();
         return;
     }
@@ -166,15 +166,16 @@ function calendarChanged(key){
         var node=jq(this);
         if(node.attr('data-ln')===key)paint(node,matches(key));
     });
+    if(typeof vaultGridRefresh==='function')vaultGridRefresh();
     if(calendarView && calendarView.key===key)calendarView.paint();
 }
 function updateCalendars(){
     var day=dateKey(), midnight=day!==calendarDay;
     calendarDay=day;
     Object.keys(calendars).forEach(function(slot){
-        if(!byGroup[calendars[slot].key] && (!calendarView || calendarView.key!==calendars[slot].key))delete calendars[slot];
+        if(!fileMatches(calendars[slot].key).length && (!calendarView || calendarView.key!==calendars[slot].key))delete calendars[slot];
     });
-    Object.keys(seasonHints).forEach(function(k){if(!byGroup[k])delete seasonHints[k];});
+    Object.keys(seasonHints).forEach(function(k){if(!fileMatches(k).length)delete seasonHints[k];});
     var old=notices;
     notices=Object.create(null);
     Object.keys(byGroup).forEach(function(k){
