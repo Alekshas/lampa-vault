@@ -102,7 +102,7 @@
 
 При добавлении файлов сверяйтесь с [`.gitignore`](.gitignore), [`.dockerignore`](.dockerignore) и [build.py](build.py). Порядок выпуска описан в [AGENTS.md](AGENTS.md).
 
-При отправке тега `vX.Y.Z` или `vX.Y.Z-beta.N` [GitHub Actions](.github/workflows/image.yml) проверяет исходники и контейнеры, затем публикует `ghcr.io/alekshas/lampa-vault` для Linux AMD64 и ARM64. Тег образа совпадает с версией без префикса `v`. Обновление NAS выполняется вручную.
+При отправке тега `vX.Y.Z`, `vX.Y.Z-alpha.N` или `vX.Y.Z-beta.N` [GitHub Actions](.github/workflows/image.yml) проверяет исходники и контейнеры, затем публикует `ghcr.io/alekshas/lampa-vault` для Linux AMD64 и ARM64. Тег образа совпадает с версией без префикса `v`. Обновление NAS выполняется вручную.
 
 Если GitHub пропустил событие отправки тега, откройте **Actions → Lampa Vault image → Run workflow**, выберите `main` и укажите полный тег с префиксом `v`. Сборка берёт исходники из тега. Перед повторным запуском проверьте наличие версии в GHCR. Существующий образ защищён от перезаписи.
 

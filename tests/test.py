@@ -114,6 +114,20 @@ class ReleaseTest(unittest.TestCase):
             for name in ('server/backend.py','VERSION'):
                 self.assertRaisesRegex(SystemExit,'Invalid build input',build.source_file,root,name)
 
+    def test_alpha_release(self):
+        import re
+        version='2.1.0-alpha.1'
+        self.assertIsNotNone(re.fullmatch(build.VERSION_PATTERN,version))
+        for invalid in ('2.1.0-alpha','2.1.0-alpha.latest','2.1.0-alpha.1-snapshot'):
+            self.assertIsNone(re.fullmatch(build.VERSION_PATTERN,invalid))
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)
+            with prepare_kit(root,version) as kit:
+                self.assertIn(build.IMAGE+':'+version,kit.read('lampa-vault.yml').decode())
+            # The next release must also be able to replace an alpha tag.
+            with ZipFile(build.prepare_release('2.1.0',root)) as kit:
+                self.assertNotIn(version,kit.read('lampa-vault.yml').decode())
+
     def test_prepare_release(self):
         with tempfile.TemporaryDirectory() as work:
             root=Path(work)

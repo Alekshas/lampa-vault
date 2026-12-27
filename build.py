@@ -27,7 +27,7 @@ DEPLOY=('deploy/compose.yml','deploy/portainer/START.txt','deploy/portainer/HELP
 PLATFORMS=('linux/amd64','linux/arm64')
 REPOSITORY='alekshas/lampa-vault'
 IMAGE='ghcr.io/'+REPOSITORY
-VERSION_PATTERN=r'[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?'
+VERSION_PATTERN=r'[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta)\.[0-9]+)?'
 
 def prepare_release(version, root=ROOT):
     """Keep the checked-in stacks usable as-is and package only the public kit."""
@@ -197,7 +197,7 @@ def main():
     source=ROOT/'release-source' if args.push else ROOT
     version=source_file(source,'VERSION').read_text().strip()
     if not re.fullmatch(VERSION_PATTERN,version):
-        raise SystemExit('Expected a release or beta version')
+        raise SystemExit('Expected a release, alpha or beta version')
     if args.tag is not None:
         check_tag(version,args.tag,source)
     if args.prepare_release:
