@@ -1,11 +1,16 @@
 """Process settings shared by the launcher and HTTP server. No network or database access."""
 import os
 import re
+from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import urlsplit
 
 DB = Path('/state/history-v2.sqlite3')
 WEB_HOST = os.getenv('NAS_HOST','localhost:9121')
+if 'NAS_IP' in os.environ:
+    if 'NAS_HOST' in os.environ:
+        raise ValueError('Use either NAS_IP or NAS_HOST')
+    WEB_HOST = f"{IPv4Address(os.environ['NAS_IP'])}:9121"
 LAMPA_ORIGIN = 'http://' + WEB_HOST
 
 
@@ -15,10 +20,30 @@ def binary_setting(name, default):
         raise ValueError(name + (' (NAS_PREVIEW)' if name=='PREVIEW' else '') + ' must be exactly 0 or 1')
     return value == '1'
 
-PREVIEW = binary_setting('PREVIEW','1')
-REQUIRE_HISTORY = binary_setting('REQUIRE_HISTORY','0')
+
+def flag(name, default='false'):
+    value = os.getenv(name, default).lower()
+    if value not in ('true','false','1','0'):
+        raise ValueError(name + ' must be true, false, 1 or 0')
+    return value in ('true','1')
+
+
+# PREVIEW is retained on the wire and in installed Compose files.
+# Only the old preview switch also disables profile sync.
+explicit_downloads = bool(os.getenv('ALLOW_DOWNLOADS'))
+if sum((explicit_downloads, 'PREVIEW' in os.environ, bool(os.getenv('NAS_PREVIEW')))) > 1:
+    raise ValueError('Set only one of ALLOW_DOWNLOADS, NAS_PREVIEW or PREVIEW')
+old_preview = 'NAS_PREVIEW' if os.getenv('NAS_PREVIEW') else 'PREVIEW'
+PREVIEW = not flag('ALLOW_DOWNLOADS') if explicit_downloads else binary_setting(old_preview,'1')
+REQUIRE_HISTORY = flag('REQUIRE_HISTORY')
 # Keep the two separate origins of installed beta.23 stacks on an image-only update.
 page = os.getenv('LAMPA_URL','').strip()
+if flag('HOME_PROXY'):
+    address, _, port = WEB_HOST.partition(':')
+    local_page = f'http://{IPv4Address(address)}:9118'
+    if port != '9121' or (page and page != local_page):
+        raise ValueError('HOME_PROXY requires Vault on 9121 and Lampa on 9118 at the same IPv4 address')
+    page = local_page
 legacy = os.getenv('EXTRA_ORIGINS','').strip()
 legacy_sync = os.getenv('LAMPA_SYNC_ORIGIN','').strip()
 if (page and (legacy or legacy_sync)) or ('LAMPA_SYNC' in os.environ and legacy_sync):
@@ -28,11 +53,11 @@ for allowed in ORIGINS:
     if (not re.fullmatch(r'https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?',allowed)
             or not urlsplit(allowed).hostname or urlsplit(allowed).port == 0):
         raise ValueError('Invalid NAS_HOST or Lampa origin')
-sync = os.getenv('LAMPA_SYNC','false').lower()
-if sync not in ('true','false','1','0') or (sync in ('1','true') and not page):
-    raise ValueError('LAMPA_SYNC must be true or false and requires LAMPA_URL when enabled')
-SYNC_ORIGIN = page if sync in ('1','true') else legacy_sync
-if PREVIEW:
+sync = flag('LAMPA_SYNC')
+if sync and not page:
+    raise ValueError('LAMPA_SYNC requires LAMPA_URL or HOME_PROXY')
+SYNC_ORIGIN = page if sync else legacy_sync
+if PREVIEW and not explicit_downloads:
     SYNC_ORIGIN = ''
 if SYNC_ORIGIN and SYNC_ORIGIN not in ORIGINS:
     raise ValueError('LAMPA_SYNC_ORIGIN must be an allowed Lampa origin')

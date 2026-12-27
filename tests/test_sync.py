@@ -44,6 +44,11 @@ def main():
             threading.Thread(target=http.serve_forever, args=(.01,), daemon=True).start()
             try:
                 read = dict(since=0, changes=[])
+                with patch.object(b,'PREVIEW',True):
+                    assert not sync(read)['items']
+                    sync(read,url,400)
+                    with patch.object(b,'SYNC_ORIGIN',''):
+                        sync(read,expected=400)
                 sync(read, url, 400)
                 with patch.object(b, 'SYNC_ORIGIN', ''):
                     sync(read, expected=400)

@@ -1,7 +1,7 @@
 // The local profile uses Lampa's own storage. Never write into a CUB profile,
 // copy player links, or treat an empty device as a request to clear the NAS.
 function homeSync(){
-    if(!config || preview || config.syncOrigin!==page || !L.Storage || !L.Favorite ||
+    if(!config || config.syncOrigin!==page || !L.Storage || !L.Favorite ||
        !L.Favorite.full || !L.Favorite.read || !L.Timeline || !L.Timeline.read || !L.Timeline.filename)return;
     var lists=['history','like','book','wath'], marks=['look','viewed','scheduled','continued','thrown'];
     var slot='ln2_home_'+origin, state=L.Storage.get(slot,'{}')||{};

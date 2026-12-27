@@ -67,8 +67,9 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get('Host','')
         check(host == vault.WEB_HOST and
               self.headers.get('Origin') in vault.ORIGINS, 'Адрес Lampa не разрешён на сервере 2.0')
-        check(not vault.PREVIEW or path in {'/_nas/'+r for r in vault.PREVIEW_ROUTES},
-              'В бете доступен просмотр. Изменения загрузок отключены.')
+        check(not vault.PREVIEW or path in {'/_nas/'+r for r in vault.PREVIEW_ROUTES}
+              or (path=='/_nas/sync' and vault.SYNC_ORIGIN),
+              'Изменения загрузок отключены.')
         n = int(self.headers.get('Content-Length','0'))
         check(0 < n <= 12000000)
         if path=='/_nas/sync':

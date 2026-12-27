@@ -49,7 +49,7 @@ class Client:
 
     def request(self, route, fields=None, blob=None):
         if self.preview and route != 'auth/login':
-            check(fields is None and blob is None, 'Изменения загрузок в бете отключены')
+            check(fields is None and blob is None, 'Изменения загрузок отключены')
         headers = {'Referer': self.base + '/', 'Origin': self.base}
         body = None if fields is None else urlencode(fields).encode()
         if route == 'torrents/add':

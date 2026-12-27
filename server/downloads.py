@@ -966,7 +966,7 @@ def service_status():
 
 def dispatch(route, d):
     global catalog_revision
-    check(not PREVIEW or route in PREVIEW_ROUTES,'Параллельная версия не изменяет загрузки')
+    check(not PREVIEW or route in PREVIEW_ROUTES,'Изменения загрузок отключены')
     if route in CATALOG_WRITES:
         catalog_revision += 1
     if route=='status':

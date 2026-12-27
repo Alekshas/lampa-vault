@@ -38,7 +38,7 @@ def preserve_history(path, required=True):
         print('NAS history snapshot ready',flush=True)
 
 def nginx_config():
-    from settings import WEB_HOST, ORIGINS, binary_setting
+    from settings import WEB_HOST, ORIGINS, flag
     config=Path('nginx.conf').read_text()
     gateway=os.getenv('NAS_GATEWAY','').strip()
     params=dict(NAS_HOST=WEB_HOST,
@@ -46,7 +46,7 @@ def nginx_config():
                 GATEWAY_RULE=f'allow {ipaddress.IPv4Address(gateway)};' if gateway else '',
                 CORS_MAP='\n    '.join('"%s" $http_origin;' % x for x in sorted(ORIGINS)))
     params['HOME_PROXY']=''
-    if binary_setting('HOME_PROXY','0'):
+    if flag('HOME_PROXY'):
         from qbittorrent import configured_origin
         from urllib.parse import urlsplit
         host, _, port=WEB_HOST.partition(':')
@@ -66,9 +66,10 @@ def nginx_config():
     return config
 
 def health():
+    from settings import WEB_HOST
     c=http.client.HTTPConnection('127.0.0.1',9121,timeout=3)
     try:
-        c.request('GET','/_nas/health',headers={'Host':os.environ['NAS_HOST']})
+        c.request('GET','/_nas/health',headers={'Host':WEB_HOST})
         r=c.getresponse()
         return r.status==200 and json.load(r)['ok']
     finally:

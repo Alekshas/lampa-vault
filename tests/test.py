@@ -249,6 +249,33 @@ class Test(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read(**options)
 
+    def test_simplified_home_and_legacy_settings(self):
+        import runpy
+        ip='192.168.10.20'
+        page='http://'+ip+':9118'
+        def read(**env):
+            with patch.dict(os.environ,env,clear=True):
+                return runpy.run_path('settings.py')
+        previous=read(NAS_HOST=ip+':9121',HOME_PROXY='1',LAMPA_URL=page,PREVIEW='0',
+                      REQUIRE_HISTORY='1',LAMPA_SYNC='true')
+        home=dict(NAS_IP=ip,HOME_PROXY='true',REQUIRE_HISTORY='true',LAMPA_SYNC='true')
+        current=read(**home,ALLOW_DOWNLOADS='true')
+        for key in ('WEB_HOST','ORIGINS','LAMPA_ORIGIN','PREVIEW','SYNC_ORIGIN','REQUIRE_HISTORY'):
+            self.assertEqual(current[key],previous[key])
+        disabled=read(**home,ALLOW_DOWNLOADS='false')
+        self.assertTrue(disabled['PREVIEW'])
+        self.assertEqual(disabled['SYNC_ORIGIN'],page)
+        self.assertEqual(read(**home,PREVIEW='1')['SYNC_ORIGIN'],'')
+        self.assertEqual(read(**home,NAS_PREVIEW='1',ALLOW_DOWNLOADS='')['SYNC_ORIGIN'],'')
+        self.assertFalse(read(NAS_PREVIEW='0',ALLOW_DOWNLOADS='')['PREVIEW'])
+        self.assertTrue(read(ALLOW_DOWNLOADS='',NAS_PREVIEW='')['PREVIEW'])
+        for options in (dict(NAS_HOST=ip+':9121'),dict(LAMPA_URL='http://other.test'),
+                        dict(ALLOW_DOWNLOADS='yes'),dict(ALLOW_DOWNLOADS='false',NAS_PREVIEW='0'),
+                        dict(REQUIRE_HISTORY='typo'),dict(NAS_PREVIEW='0',PREVIEW='0'),
+                        dict(NAS_IP='localhost'),dict(HOME_PROXY='typo')):
+            with self.subTest(options=options),self.assertRaises(ValueError):
+                read(**{**home,**options})
+
     def test_history_revision_and_instance(self):
         self.zidoo_files()
         for rev in (0,1,2):
