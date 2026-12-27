@@ -13,7 +13,7 @@ services:
       - "com.centurylinklabs.watchtower.enable=false"
 
   lampa-vault:
-    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.23
+    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.24
     labels:
       com.centurylinklabs.watchtower.enable: "false"
     restart: unless-stopped
