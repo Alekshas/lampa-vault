@@ -35,7 +35,7 @@
 # Если появилась карточка «Без названия», найдите её по ссылке lampa-vault.js,
 # нажмите «Изменить название» и введите Lampa Vault. В том же меню можно
 # отключить расширение. Изменения вступают в силу после перезапуска Lampa.
-# Откройте «Скачанные». На /_nas/health проверьте catalog=qBittorrent и
+# Откройте «Моя библиотека» → «Скачанные». На /_nas/health проверьте catalog=qBittorrent и
 # qbt_authenticated=true. Плеер берётся из настроек Lampa. При первой установке
 # 0 раздач нормально. В каталоге видны только загрузки Lampa Vault.
 #
@@ -56,7 +56,7 @@
 
 services:
   lampa-vault:
-    image: ghcr.io/alekshas/lampa-vault:2.1.0-alpha.1
+    image: ghcr.io/alekshas/lampa-vault:2.1.0-alpha.2
     restart: unless-stopped
     environment:
       NAS_HOST: "${NAS_IP:?Set NAS_IP}:${NAS_PORT:-9121}"
