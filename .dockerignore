@@ -8,6 +8,7 @@
 !container/bundle.py
 !server/backend.py
 !server/downloads.py
+!server/archives.py
 !server/history.py
 !server/zidoo.py
 !server/qbittorrent.py

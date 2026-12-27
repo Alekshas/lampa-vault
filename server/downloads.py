@@ -8,6 +8,7 @@ import threading, time, urllib.error
 from urllib.parse import quote
 from pathlib import Path
 
+import archives
 import history as store
 from errors import Issue, Unavailable, check
 from qbittorrent import Client, HASH, magnet, torrent_id
@@ -173,6 +174,7 @@ def visible(t):
 def snapshot(t):
     tags = flags(t)
     row = dict(failure=failure(t), hash=t['hash'], name=t['name'], state=t['state'], progress=t['progress'],
+                addedOn=t.get('added_on') or 0,
                 size=t['size'], left=remaining(t), speed=t['dlspeed'], pick=PICK in tags,
                 key=next((x for x in tags if re.fullmatch('ln-(movie|tv)-[0-9]+', x)), ''))
 
@@ -191,10 +193,10 @@ def snapshot(t):
 selections = {}
 
 
-def begin_selection(t, existing):
+def begin_selection(t, existing, restore=None):
     h = t['hash']
     token = secrets.token_urlsafe(18)
-    selections[h] = (token, t.get('added_on'), time.monotonic()+7200)
+    selections[h] = (token, t.get('added_on'), time.monotonic()+7200, restore)
     return dict(hash=h, existing=existing, pick=True, selection=token)
 
 
@@ -207,13 +209,26 @@ def check_selection(t, d):
 def add(d):
     blob = None
     args = {}
-    if d.get('blob'):
+    restore = d.get('restore')
+    if 'archive' in d or 'restore' in d:
+        check(set(d) == {'archive', 'pick', 'key', 'restore'} and isinstance(restore, dict)
+              and set(restore) == {'id', 'name', 'size'})
+        h = d['archive']
+        check(isinstance(h, str) and HASH.fullmatch(h) and d.get('pick') is True)
+        saved = archives.find(DB, h)
+        check(saved and saved['key'] == d.get('key') and saved['restorable'],
+              'Нет сохранённой публичной раздачи. Найдите другую.')
+        check(archives.same_file(saved, restore.get('name'), restore.get('size'), restore.get('id')),
+              'Выбранного файла нет в сохранённой раздаче.')
+        args['urls'] = 'magnet:?xt=urn:btih:' + h
+    elif d.get('blob'):
         blob = base64.b64decode(d['blob'], validate=True)
         h = torrent_id(blob)
     else:
         h, args['urls'] = magnet(d.get('uri'))
     t = get(h)
     if t:
+        check(not restore, 'Раздача уже добавлена. Откройте список заново.')
         if PICK in flags(t):
             check(not mixed_selection(t), DRAFT_WARNING)
             check(not d.get('key') or snapshot(t)['key']==d['key'], 'Раздача открыта в другой карточке')
@@ -235,7 +250,7 @@ def add(d):
         t = get(h)
         if t:
             if pick and PICK in flags(t):
-                return begin_selection(t, False)
+                return begin_selection(t, False, restore)
             return dict(hash=h, existing=False, pick=False)
         time.sleep(.15)
     raise Issue('Добавление пока не подтверждено. Проверьте раздел «Скачанные».')
@@ -331,7 +346,18 @@ def start_selected(t, wanted):
     return result
 
 
-def selected(h, t, ids):
+def check_restored_manifest(source, t, manifest):
+    # A re-created magnet must select the same file even if the user's
+    # qBittorrent naming convention has changed since deletion.
+    actual = [dict(id=f['index'], name=f['name'], size=f['size'])
+              for f in manifest if video(f) and f['size'] > 0]
+    check(source['key'] == snapshot(t)['key'] and
+          len({f['index'] for f in manifest}) == len(manifest) and
+          source['videos'] == sorted(actual, key=lambda f:f['id']),
+          'Список файлов изменился. Откройте раздачу заново.')
+
+
+def selected(h, t, ids, restore=None):
     initial = PICK in flags(t)
     if initial:
         check(t['state'] in ('stoppedDL','pausedDL'),
@@ -345,6 +371,15 @@ def selected(h, t, ids):
     check(wanted <= all_ids and any(f['index'] in wanted and video(f) for f in fs),
           'Выберите хотя бы один видеофайл')
     active = {f['index'] for f in fs if f['priority'] > 0}
+    if initial:
+        check(restore == selections[h][3], 'Выбранный файл изменился. Откройте раздачу заново.')
+    if restore is not None:
+        saved = archives.find(DB, h)
+        check(isinstance(restore, dict) and set(restore) == {'id', 'name', 'size'} and
+              saved and saved['restorable'] and ids == [restore['id']] and
+              archives.same_file(saved, restore['name'], restore['size'], restore['id']),
+              'Список файлов изменился. Откройте раздачу заново.')
+        check_restored_manifest(saved, t, fs)
     groups = [(wanted, 1), (all_ids - wanted, 0)] if initial else [(wanted - active, 1)]
     if not initial:
         wanted |= active
@@ -355,7 +390,8 @@ def selected(h, t, ids):
         for i in range(0, len(group), 200):
             q('filePrio', dict(hash=h, id='|'.join(map(str,group[i:i+200])), priority=pr))
     for _ in range(10):
-        if {f['index'] for f in files(h) if f['priority'] > 0} == wanted:
+        confirmed = files(h)
+        if {f['index'] for f in confirmed if f['priority'] > 0} == wanted:
             break
         time.sleep(.15)
     else:
@@ -363,6 +399,8 @@ def selected(h, t, ids):
     original = t
     t = get(h)
     check(t and t.get('added_on')==original.get('added_on'), 'Раздача изменилась')
+    if restore is not None:
+        check_restored_manifest(saved, t, confirmed)
     if not initial:
         check(PICK not in flags(t))
         if wanted!=active and t['state'] in STOPPED and original['state'] in STOPPED:
@@ -388,7 +426,10 @@ def selected(h, t, ids):
     else:
         raise Issue('Метка выбора ещё не снята. Проверьте раздачу в qBittorrent.')
     check(current['state'] in STOPPED, DRAFT_WARNING)
-    check({f['index'] for f in files(h) if f['priority']>0}==wanted, DRAFT_WARNING)
+    final = files(h)
+    check({f['index'] for f in final if f['priority']>0}==wanted, DRAFT_WARNING)
+    if restore is not None:
+        check_restored_manifest(saved, current, final)
     return start_selected(current,wanted)
 
 
@@ -434,8 +475,12 @@ def playable(t, f):
         return False
 
 
+def online_enabled():
+    return not PREVIEW and TORRSERVER_MODE in ('lampa','custom')
+
+
 def online_candidate(t, f, key):
-    return (not PREVIEW and TORRSERVER_MODE in ('lampa','custom')
+    return (online_enabled()
             and key.startswith('ln-tv-') and PICK not in flags(t)
             and t['state'] in ('downloading', 'forcedDL', 'stalledDL', 'queuedDL')
             and video(f) and f['priority'] > 0 and f['size'] > 0 and 0 <= f['progress'] < 1)
@@ -447,32 +492,51 @@ def online_ticket(h, f, session):
     return hmac.digest(KEY, payload.encode(), 'sha256').hex()
 
 
-def online(t, d):
-    h, i = t['hash'], d.get('id')
-    playback_tag(d)
-    key = snapshot(t)['key']
-    check(type(i) is int and i >= 0 and key == d.get('key') and key.startswith('ln-tv-'))
-    f = next((f for f in files(h) if f['index'] == i), None)
-    check(f and f['name'] == d.get('name') and f['size'] == d.get('size'),
-          'Список файлов изменился. Откройте серию заново.')
-    if playable(t, f):
-        return dict(ready=True)
-    check(online_candidate(t, f, key), 'Состояние загрузки изменилось. Проверьте серию.')
+def public_btih(t):
+    h = t['hash']
     props = q('properties?hash=' + h)
-    check(props.get('private', props.get('is_private')) is False,
-          'Для этой раздачи просмотр через TorrServer недоступен. Дождитесь загрузки.')
+    privacy = [props[k] for k in ('private','is_private') if isinstance(props, dict) and k in props]
+    if not privacy or any(value is not False for value in privacy):
+        return False
     # Never forward WebUI links, trackers with passkeys or web seeds to Lampa.
     # For hybrids use the actual v1 info hash. A truncated v2 hash is not a BTIH.
     v1 = t.get('infohash_v1')
     if v1 is None:
         v1, _ = magnet(t.get('magnet_uri'))
-    check(v1.lower() == h, 'TorrServer нужен торрент с хешем v1.')
+    return isinstance(v1, str) and v1.lower() == h
+
+
+def online(t, d, archived_file=None):
+    h, i = t['hash'], d.get('id')
+    playback_tag(d)
+    key = t['key'] if archived_file else snapshot(t)['key']
+    check(type(i) is int and i >= 0 and key == d.get('key') and type(d.get('size')) is int)
+    f = archived_file or next((f for f in files(h) if f['index'] == i), None)
+    check(f and f['name'] == d.get('name') and f['size'] == d.get('size'),
+          'Список файлов изменился. Откройте серию заново.')
+    if archived_file:
+        check(online_enabled() and t['restorable'], 'Найдите другую раздачу для просмотра.')
+    else:
+        if playable(t, f):
+            return dict(ready=True)
+        check(online_candidate(t, f, key) or (online_enabled() and is_saved_extra(t, f)),
+              'Состояние загрузки изменилось. Проверьте серию.')
+        check(public_btih(t), 'Для этой раздачи просмотр через TorrServer недоступен.')
     return dict(link='magnet:?xt=urn:btih:' + h, proof=online_ticket(h, f, d['session']),
                 history=history(h))
 
 
+def is_saved_extra(t, f):
+    if f['priority'] != 0 or PICK in flags(t) or PREVIEW:
+        return False
+    src = archives.find(DB, t['hash'])
+    return (src and src['key'] == snapshot(t)['key'] and src['restorable'] and
+            archives.same_file(src, f['name'], f['size'], f['index']))
+
+
 def init_history():
     store.init_history(DB, SYNC_ORIGIN)
+    archives.init(DB)
 
 
 def history(h):
@@ -505,7 +569,7 @@ def playback_event(d):
     return dict(ok=True)
 
 
-def progress(t, d, *, zidoo=False, expected_name=None):
+def progress(t, d, *, zidoo=False, expected_name=None, archived_file=None):
     report = d.get('report')
     tag = 'source=zidoo' if zidoo else ''
     if report is not None:
@@ -517,16 +581,20 @@ def progress(t, d, *, zidoo=False, expected_name=None):
     i, rev = d.get('id'), d.get('rev')
     check(type(i) is int and i>=0 and type(rev) is int and rev>=0)
     check(PICK not in flags(t))
-    f = next((f for f in files(h) if f['index']==i),None)
+    f = archived_file or next((f for f in files(h) if f['index']==i),None)
     if expected_name is not None:
         check(f and f['name']==expected_name)
+    saved = bool(archived_file) or (f and is_saved_extra(t, f))
     if report is not None and 'online' in report:
         proof = report['online']
-        check(not PREVIEW and f and video(f) and f['priority'] > 0
+        check(not PREVIEW and f and video(f) and (saved or f['priority'] > 0)
               and isinstance(proof, str) and re.fullmatch('[a-f0-9]{64}', proof)
               and hmac.compare_digest(proof, online_ticket(h, f, report['session'])),
               'Сеанс TorrServer больше недоступен')
         tag += ' via=torrserver'
+    elif saved:
+        check(not zidoo and report is None and d.get('action') in ('done','reset'),
+              'Для сохранения позиции нужен сеанс TorrServer')
     else:
         check(f and playable(t,f), 'Файл недоступен')
     return store.save(DB, h, i, rev, d, report, zidoo, tag)
@@ -731,7 +799,15 @@ def start_zidoo():
     threading.Thread(target=zidoo_worker, args=(str(addr),), daemon=True, name='zidoo').start()
 
 
-def with_counts(t, metadata=None):
+def saved_extras(source, key):
+    """Keep the other episodes accessible after restoring one file."""
+    if not source or not source['restorable'] or PREVIEW or source['key'] != key:
+        return {}
+    return {(f['id'], f['name'], f['size']): dict(archived=True, online=online_enabled(), size=f['size'])
+            for f in source['videos']}
+
+
+def with_counts(t, metadata=None, source=None):
     data = snapshot(t)
     h = t['hash']
     data.update((metadata if metadata is not None else library_metadata([h]))[h])
@@ -756,8 +832,11 @@ def with_counts(t, metadata=None):
             if data['history'] or series:
                 stats['tracks'] = [dict(id=f['index'],name=f['name'],ready=ok,
                                         online=online_candidate(t,f,data['key'])) for f,ok in zip(videos,ready)]
-            if series and not PREVIEW and len(all_videos)>len(videos):
-                stats['extras'] = [dict(id=f['index'],name=f['name']) for f in all_videos if f['priority']==0]
+            if (series or source) and not PREVIEW and len(all_videos)>len(videos):
+                extras = saved_extras(source, data['key'])
+                stats['extras'] = [dict(id=f['index'], name=f['name'],
+                                        **extras.get((f['index'], f['name'], f['size']), {}))
+                                   for f in all_videos if f['priority']==0]
             data.update(stats)
             ttl = 120 if stats['total'] and stats['ready'] == stats['total'] and not stats.get('left') else 10
             counts_cache[h] = (stamp, time.monotonic()+ttl, stats)
@@ -793,7 +872,7 @@ def expire_selections():
     # A closed WebView or a lost response may prevent the explicit Back request.
     # No polling of qBittorrent when there is no abandoned picker.
     with LOCK:
-        expired = [(h, token) for h, (token, _, until) in selections.items() if until<=time.monotonic()]
+        expired = [(h, token) for h, (token, _, until, _) in selections.items() if until<=time.monotonic()]
     for h, token in expired:
         with LOCK:
             if not selections.get(h) or selections[h][0]!=token:
@@ -876,6 +955,15 @@ def review_delete(d):
     check(d.get('scope') in (None, 'card'))
     card = d.get('scope') == 'card'
     rows = delete_targets(key, hashes, card)
+    public = set()
+    if key.startswith(('ln-movie-', 'ln-tv-')):
+        for task in rows:
+            try:
+                if public_btih(task):
+                    public.add(task['hash'])
+            except (Issue, ValueError, OSError, http.client.HTTPException):
+                # Unknown privacy or BTIH means history only. Never persist the magnet.
+                pass
     now = time.monotonic()
     for k in list(reviews):
         if reviews[k][0] <= now:
@@ -883,7 +971,7 @@ def review_delete(d):
     if len(reviews) >= 64:
         reviews.pop(next(iter(reviews)))
     token = secrets.token_urlsafe(24)
-    reviews[token]=(now+120,key,list(hashes),card,tuple(map(signature,rows)))
+    reviews[token]=(now+120,key,list(hashes),card,tuple(map(signature,rows)),public)
     if card:
         tasks = [dict(hash=t['hash'], name=t['name'], first=t['manifest'][0]['name'], pick=PICK in flags(t),
                       count=len(t['manifest']),
@@ -899,10 +987,11 @@ def review_delete(d):
 def confirmed_delete(d):
     token=d.get('token')
     check(d.get('confirm') is True and isinstance(token,str) and token in reviews, 'Сначала подтвердите удаление')
-    expires,key,hashes,card,expected = reviews.pop(token)
+    expires,key,hashes,card,expected,public = reviews.pop(token)
     check(time.monotonic() < expires, 'Подтверждение устарело. Откройте меню заново.')
     rows = delete_targets(key, hashes, card)
     check(expected==tuple(map(signature,rows)), 'Список файлов изменился. Ничего не удалено.')
+    archives.remember(DB, key, rows, public)
     q('delete',dict(hashes='|'.join(hashes),deleteFiles='true'))
     for h in hashes:
         pending_starts.pop(h,None)
@@ -922,6 +1011,7 @@ catalog_revision = 0
 
 def list_catalog(d):
     scope = d.get('scope')
+    check(scope is None or isinstance(scope, str))
     for _ in range(3):
         with LOCK:
             revision = catalog_revision
@@ -931,7 +1021,9 @@ def list_catalog(d):
                 for h in cache.keys() - live:
                     cache.pop(h,None)
         # One SQLite snapshot per list. Never hold the qBittorrent lock here.
-        metadata = library_metadata(live) if scope is None else None
+        sources = archives.sources(DB, scope=scope)
+        saved = sources.keys() - live
+        metadata = library_metadata(live | saved) if scope is None else None
         rows = []
         for t in torrents:
             # Yield to stream authorization and position saves between tasks.
@@ -939,17 +1031,19 @@ def list_catalog(d):
                 if revision != catalog_revision:
                     break
                 if scope is None:
-                    rows.append(with_counts(t,metadata))
+                    rows.append(with_counts(t,metadata,sources.get(t['hash'])))
                 else:
                     rows.append(dict(snapshot(t), **selection_totals(t)))
         else:
             pending = pending_bytes(rows)
             if scope is not None:
                 rows = [row for row in rows if (row['key'] or 'hash-'+row['hash']) == scope]
-                revisions = library_metadata((row['hash'] for row in rows), summary=True)
+                metadata = library_metadata({row['hash'] for row in rows} | saved, summary=True)
                 for row in rows:
-                    row.update(revisions[row['hash']])
-            result = dict(items=rows, free=disk_free(), pendingBytes=pending, instance=INSTANCE)
+                    row.update(metadata[row['hash']])
+            historical = [archives.row(src, metadata[h], enabled=not PREVIEW, online=online_enabled())
+                          for h, src in sources.items() if h in saved]
+            result = dict(items=rows, archives=historical, free=disk_free(), pendingBytes=pending, instance=INSTANCE)
             if scope == '':
                 result['existing'] = d.get('hash') in live
             with LOCK:
@@ -962,6 +1056,22 @@ PREVIEW_ROUTES={'list','files','progress','playback','season','zidoo','status'}
 
 def service_status():
     return dict(version=VERSION, preview=PREVIEW, zidoo=ZIDOO_STATE, catalog='qBittorrent')
+
+
+def archived_request(source, route, d):
+    h = source['hash']
+    if route == 'files':
+        return dict(archives.row(source, library_metadata([h])[h], enabled=not PREVIEW,
+                                 online=online_enabled(), details=True), instance=INSTANCE)
+    i = d.get('id')
+    check(type(i) is int)
+    file = next((f for f in source['videos'] if f['id'] == i), None)
+    check(file, 'Нет такого файла в сохранённой раздаче.')
+    item = dict(index=i, name=file['name'], size=file['size'])
+    if route == 'online':
+        return online(source, d, archived_file=item)
+    check(route == 'progress')
+    return progress(source, d, archived_file=item)
 
 
 def dispatch(route, d):
@@ -989,6 +1099,10 @@ def dispatch(route, d):
         return add(d)
     h = d.get('hash')
     t = get(h)
+    if route in ('files', 'online', 'progress') and not d.get('selection') and (not t or not visible(t)):
+        saved = archives.find(DB, h)
+        if saved:
+            return archived_request(saved, route, d)
     check(t, 'Загрузка больше не найдена')
     if mixed_selection(t):
         check(route=='files' and not d.get('selection'), DRAFT_WARNING)
@@ -1041,7 +1155,7 @@ def dispatch(route, d):
             check_selection(t,d)
         counts_cache.pop(h, None)
         totals_cache.pop(h, None)
-        result = selected(h, t, d.get('ids'))
+        result = selected(h, t, d.get('ids'), d.get('restore'))
         selections.pop(h,None)
         return result
     check(route == 'files')
@@ -1069,6 +1183,9 @@ def dispatch(route, d):
             data['fileCount'] = len(manifest)
         else:
             data.update(selection_totals(t,manifest))
+        extras = {}
+        if not data['pick'] and any(not f['priority'] and video(f) for f in manifest):
+            extras = saved_extras(archives.find(DB,h), data['key'])
         for f in manifest:
             if video(f) or Path(f['name']).suffix.lower() in ('.srt','.ass','.ssa','.vtt','.sub','.idx','.mka','.ac3','.dts'):
                 ready = playable(t, f)
@@ -1077,4 +1194,6 @@ def dispatch(route, d):
                     online=online_candidate(t,f,data['key']),
                     url='/_nas/play/%s/%s/%s/%s' % (h, f['index'], ticket(h,f['index']),
                         quote(Path(f['name']).name)) if ready else ''))
+                if not f['priority']:
+                    data['files'][-1].update(extras.get((f['index'], f['name'], f['size']), {}))
     return data

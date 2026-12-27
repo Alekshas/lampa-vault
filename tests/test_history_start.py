@@ -20,7 +20,7 @@ class HistoryStartup(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name)/'history-v2.sqlite3'
-        self.snapshot = self.path.with_name('history-v2.before-schema-1.sqlite3')
+        self.snapshot = self.path.with_name('history-v2.before-schema-2.sqlite3')
 
     def test_only_empty_optional_volume_can_start_fresh(self):
         preserve_history(self.path, required=False)

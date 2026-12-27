@@ -94,7 +94,7 @@ assert 'example' not in js and all(origin in js for origin in b.ORIGINS)
 def check_history():
     with tempfile.TemporaryDirectory() as folder:
         path=Path(folder)/'history-v2.sqlite3'
-        snapshot=path.with_name('history-v2.before-schema-1.sqlite3')
+        snapshot=path.with_name('history-v2.before-schema-2.sqlite3')
         def reject():
             try:
                 preserve_history(path)

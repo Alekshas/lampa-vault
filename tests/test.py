@@ -98,7 +98,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual({Path(p).parts[0] for p in files},
                              {'Dockerfile','.dockerignore','VERSION','client','server','container'})
             self.assertEqual({Path(p).name for p in build.RUNTIME},
-                             {'VERSION','start.py','gateway.py','nginx.conf','home-proxy.conf','backend.py','downloads.py','history.py','zidoo.py',
+                             {'VERSION','start.py','gateway.py','nginx.conf','home-proxy.conf','backend.py','downloads.py','archives.py','history.py','zidoo.py',
                               'qbittorrent.py','settings.py','errors.py'})
             self.assertEqual((context/'Dockerfile').read_bytes(),(build.ROOT/'Dockerfile').read_bytes())
             with (context/'Dockerfile').open('a') as dockerfile:

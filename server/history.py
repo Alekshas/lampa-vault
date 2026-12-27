@@ -5,7 +5,7 @@ from errors import Conflict, check
 
 
 # Change only when the on-disk schema changes, independently of release tags.
-HISTORY_SCHEMA = 1
+HISTORY_SCHEMA = 2
 
 
 def validate_history(db):
@@ -40,6 +40,10 @@ def init_history(path, sync_origin):
         db.execute('CREATE TABLE IF NOT EXISTS imports(id INTEGER PRIMARY KEY)')
         db.execute("""CREATE TABLE IF NOT EXISTS seasons(
             torrent TEXT PRIMARY KEY, number INTEGER NOT NULL)""")
+        # Legacy positions have no date. Never invent one or touch the old rows.
+        db.execute("""CREATE TABLE IF NOT EXISTS watch_dates(
+            torrent TEXT NOT NULL, file INTEGER NOT NULL, watched INTEGER NOT NULL,
+            PRIMARY KEY(torrent,file))""")
         if sync_origin:
             db.execute("""CREATE TABLE IF NOT EXISTS home_sync(
                 rev INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL UNIQUE,
@@ -130,12 +134,21 @@ def home_sync(path, d):
                        (key,stamp,payload))
         if seed:
             return dict(now=now)
-        rows = db.execute('SELECT rev,item,payload FROM home_sync WHERE rev>? ORDER BY rev LIMIT ?',
+        # Existing devices already have a sync cursor, but no bookmark dates.
+        dates = {}
+        if d.get('dates') is True:
+            dates = dict(db.execute("SELECT item,changed FROM home_sync WHERE item NOT LIKE 'time:%' "
+                                    "AND payload IS NOT NULL AND changed>0"))
+        rows = db.execute('SELECT rev,item,payload,changed FROM home_sync WHERE rev>? ORDER BY rev LIMIT ?',
                           (since,HOME_BATCH+1)).fetchall()
     more = len(rows)>HOME_BATCH
     rows = rows[:HOME_BATCH]
-    items = [[key,json.loads(data) if data else None] for _,key,data in rows]
-    return dict(now=now,since=rows[-1][0] if rows else since,more=more,items=corrections+items)
+    items = [[key,json.loads(data) if data else None] for _,key,data,_ in rows]
+    result = dict(now=now,since=rows[-1][0] if rows else since,more=more,items=corrections+items)
+    if 'dates' in d:
+        dates.update((key,stamp) for _,key,_,stamp in rows if not key.startswith('time:'))
+        result['dates'] = dates
+    return result
 
 
 def season_number(path, h):
@@ -169,6 +182,8 @@ def library_metadata(path, hashes, summary=False):
                 for h, rev in db.execute('SELECT torrent,MAX(rev) FROM progress' + where + ' GROUP BY torrent', batch):
                     data[h]['historyRev'] = rev
                 continue
+            for h, stamp in db.execute('SELECT torrent,MAX(watched) FROM watch_dates' + where + ' GROUP BY torrent', batch):
+                data[h]['lastWatched'] = stamp
             for h, n in db.execute('SELECT torrent,number FROM seasons' + where, batch):
                 data[h]['season'] = n
             for h, i, r, s, d, p in db.execute(
@@ -209,6 +224,10 @@ def save(path, h, i, rev, d, report, zidoo, tag):
             raise Conflict('Прогресс изменился на другом устройстве. Откройте список заново.')
         new = db.execute('INSERT OR REPLACE INTO progress(torrent,file,seconds,duration,percent) VALUES(?,?,?,?,?)',
                          (h,i,s,length,pct)).lastrowid
+        if d['action']=='reset':
+            db.execute('DELETE FROM watch_dates WHERE torrent=? AND file=?',(h,i))
+        elif d['action']!='import':
+            db.execute('INSERT OR REPLACE INTO watch_dates VALUES(?,?,?)',(h,i,time.time_ns()//1000000))
         if not zidoo and report is None:
             db.execute('INSERT OR REPLACE INTO manual_changes VALUES(?,?,?)',(h,i,new))
     print('NAS progress',d['action'],'file',i,'time',s,'duration',length,'percent',pct,tag,flush=True)

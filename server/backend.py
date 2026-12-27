@@ -86,6 +86,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/_nas/nnm-check':
             return self.reply(resolve_nnm(d,True))
         if path=='/_nas/add' and 'topic' in d:
+            check('archive' not in d and 'restore' not in d)
             d = resolve_nnm(d,False)
         route = path[6:]
         if route=='progress':
