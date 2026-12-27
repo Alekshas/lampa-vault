@@ -4,41 +4,28 @@ services:
     image: immisterio/lampac:latest
     pull_policy: never
     restart: always
-    expose:
-      - "9118"
     volumes:
-      - /srv/example/lampac:/opt/lampac/
       - lampac_home:/home
-    labels:
-      - "com.centurylinklabs.watchtower.enable=false"
 
   lampa-vault:
     image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.24
-    labels:
-      com.centurylinklabs.watchtower.enable: "false"
     restart: unless-stopped
-    user: "1000:1000"
     environment:
-      NAS_HOST: "192.168.10.20:9121"
-      LAMPA_URL: "http://192.168.10.20:9118"
-      LAMPA_SYNC: "true"
-      HOME_PROXY: "1"
-      QBT_URL: "http://qbittorrent:8080"
-      # Пусто — использовать TorrServer из Lampa. Адрес доступен клиентам.
-      TORRSERVER_URL: "${TORRSERVER_URL:-}"
-      REQUIRE_HISTORY: "1"
+      NAS_IP: "${NAS_IP:-192.168.10.20}"
       NAS_SUBNET: "192.168.10.0/24"
-      NAS_GATEWAY: "172.30.0.1"
-      PREVIEW: "0"
-      QBT_USER: "${QBT_USER:-admin}"
-      QBT_PASSWORD: "${QBT_PASSWORD:-}"
-      ZIDOO_HOST: "${LAMPA_ZIDOO_HOST-192.168.10.30}"
-      ZIDOO_SMB_ROOT: "/mnt/smb/192.168.10.20#data/torrents/lampa"
+      NAS_GATEWAY: "auto"
+      HOME_PROXY: "true"
+      LAMPA_SYNC: "true"
+      ALLOW_DOWNLOADS: "true"
+      REQUIRE_HISTORY: "true"
+      QBT_PASSWORD: "${QBT_PASSWORD:?Set QBT_PASSWORD}"
+      ZIDOO_HOST: "192.168.10.30"
+      ZIDOO_SMB_ROOT: "/mnt/smb/${NAS_IP:-192.168.10.20}#data/torrents/lampa"
     networks: [default, qbt]
     ports:
-      - "192.168.10.20:9118:9118"
-      - "192.168.10.20:9121:9121"
-      - "192.168.10.20:9122:9122"
+      - "${NAS_IP:-192.168.10.20}:9118:9118"
+      - "${NAS_IP:-192.168.10.20}:9121:9121"
+      - "${NAS_IP:-192.168.10.20}:9122:9122"
     volumes:
       - /srv/example/data/torrents/lampa:/data/torrents/lampa:ro
       - lampa_history_v2:/state
@@ -48,7 +35,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
 
-  lampa-qbt:
+  qbittorrent:
     image: example.invalid/qbittorrent:test
     pull_policy: never
     restart: unless-stopped
@@ -61,15 +48,10 @@ services:
       LIBTORRENT: v2
       WEBUI_PORTS: 8080/tcp
       VPN_ENABLED: "false"
-    expose: ["8080"]
     volumes:
       - lampa_qbt_config:/config
       - /srv/example/data/torrents/lampa:/data/torrents/lampa
-    networks:
-      qbt:
-        aliases: [qbittorrent]
-    labels:
-      com.centurylinklabs.watchtower.enable: "false"
+    networks: [qbt]
 
 volumes:
   lampac_home: {}

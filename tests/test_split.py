@@ -120,10 +120,10 @@ for port,path in ((9118,'/'),(9121,'/_nas/health'),(9122,'/api/v2/app/version'))
 PROBE = """
 import http.client,json,os,time
 from urllib.parse import urlsplit
-origin=os.environ['LAMPA_URL']
-ip=urlsplit(origin).hostname
+ip=os.environ['NAS_IP']
+origin=f'http://{ip}:9118'
 ui=f'http://{ip}:9122'
-upstream=os.environ['QBT_URL']
+upstream='http://qbittorrent:8080'
 def get(port,path,**headers):
     headers.setdefault('Host',f'{ip}:{port}')
     c=http.client.HTTPConnection('127.0.0.1',port,timeout=4)
@@ -139,7 +139,7 @@ def get(port,path,**headers):
 
 def request(path,method='GET',body=None,**extra):
     c=http.client.HTTPConnection('127.0.0.1',9121,timeout=4)
-    headers={'Host':os.environ['NAS_HOST'],'Origin':origin,'X-Lampa-Vault':'1','Content-Type':'application/json'}
+    headers={'Host':f'{ip}:9121','Origin':origin,'X-Lampa-Vault':'1','Content-Type':'application/json'}
     headers.update(extra)
     c.request(method,path,json.dumps(body) if body is not None else None,headers)
     with c.getresponse() as r:
@@ -180,7 +180,7 @@ assert request('/')[0]==404
 assert request('/_nas/list','OPTIONS')[0]==204
 assert request('/_nas/list','OPTIONS',Origin='http://untrusted.test')[0]==403
 status,js,_=request('/lampa-vault.js')
-assert status==200 and origin.encode() in js and os.environ['NAS_HOST'].encode() in js
+assert status==200 and origin.encode() in js and f'{ip}:9121'.encode() in js
 assert request('/lampa-nas.js')[:2]==(200,js)
 assert json.loads(request('/_nas/health')[1])['home_sync']
 body=dict(since=0,changes=[dict(key='book:33',at=5,value=dict(title='Demo',source='tmdb'))])
@@ -231,10 +231,11 @@ def main():
     image='lampa-vault-test:'+Path('VERSION').read_text().strip()
     cmd=['docker','compose','-p','lncheck'+uuid.uuid4().hex[:12]]
     cfg=subprocess.check_output(cmd+['-f','fixtures/lampac.yml','config','--format','json'],
-                                env=dict(os.environ,QBT_USER='fixture',QBT_PASSWORD='fixture',
-                                         LAMPA_ZIDOO_HOST='',TORRSERVER_URL=''))
+                                env=dict(os.environ,NAS_IP='192.168.10.20',QBT_PASSWORD='fixture'))
     env=json.loads(cfg)['services']['lampa-vault']['environment']
-    assert env['HOME_PROXY']=='1' and env['REQUIRE_HISTORY']=='1'
+    assert env['HOME_PROXY']==env['REQUIRE_HISTORY']=='true' and env['NAS_GATEWAY']=='auto'
+    # Deliberately isolated networks have no default gateway and no Zidoo.
+    env.update(NAS_GATEWAY='',ZIDOO_HOST='')
     nas=dict(image=image,read_only=True,cap_drop=['ALL'],environment=env,
              tmpfs=[p+':uid=1000,gid=1000,mode=0700' for p in ('/state','/tmp','/data/torrents/lampa')],
              entrypoint=['python','-B','-c',SEED])
@@ -253,7 +254,8 @@ def main():
         try:
             run('up','--pull','never','-d')
             run('exec','-T','lampa-vault','python','-B','-c',PROBE)
-            run('exec','-T','lampac','python','-B','-c',PEER,env['NAS_HOST'].split(':')[0])
+            run('exec','-T','lampa-vault','python','-B','start.py','--health')
+            run('exec','-T','lampac','python','-B','-c',PEER,env['NAS_IP'])
             print('PASS isolated Docker 9118/9121/9122, Host + LAN limits, WebSocket, unmodified scripts, '
                   'qBittorrent Origin/Referer and selection 6-8, cross-origin API, online history, SQLite, HTTP 206')
         except Exception:

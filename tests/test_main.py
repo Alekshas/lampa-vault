@@ -14,7 +14,7 @@ from start import preserve_history
 
 
 def config(file, **overrides):
-    env=dict(os.environ,QBT_USER='test',QBT_PASSWORD='raw:example')
+    env=dict(os.environ,QBT_USER='admin',NAS_IP='192.168.10.20',QBT_PASSWORD='raw:example')
     env.pop('LAMPA_ZIDOO_HOST',None)
     env.update(overrides)
     return json.loads(subprocess.check_output(
@@ -25,34 +25,43 @@ def check_stack():
     old=config('fixtures/lampac-beta23.yml')
     current=config('fixtures/lampac.yml')
     services=current['services']
-    assert set(services)=={'lampac','lampa-vault','lampa-qbt'}
+    assert set(services)=={'lampac','lampa-vault','qbittorrent'}
     for service in services.values():
-        assert service['labels']['com.centurylinklabs.watchtower.enable']=='false'
-    for name in ('lampac','lampa-qbt'):
-        assert old['services'][name]==services[name] and not services[name].get('ports')
+        assert not service.get('expose') and not service.get('labels')
+    for previous_name,name in (('lampac','lampac'),('lampa-qbt','qbittorrent')):
+        previous=old['services'][previous_name]
+        updated=services[name]
+        assert previous['image']==updated['image'] and not updated.get('ports')
+        assert updated.get('environment')==previous.get('environment')
+        assert set(previous['networks'])==set(updated['networks'])
+        assert updated['volumes']==[v for v in previous['volumes'] if v['target'].rstrip('/')!='/opt/lampac']
+    assert 'aliases' not in (services['qbittorrent']['networks']['qbt'] or {})
     assert current['volumes']==old['volumes']
     nas=services['lampa-vault']
     previous=old['services']['lampa-vault']
     assert nas['image']=='ghcr.io/alekshas/lampa-vault:'+b.VERSION
     assert nas['networks'].keys()=={'default','qbt'}
-    assert nas['read_only'] and nas['user']=='1000:1000'
+    assert nas['read_only'] and 'user' not in nas
     assert nas['volumes']==previous['volumes']
     ports=lambda rows: sorted((p['host_ip'],p['published'],p['target']) for p in rows)
     assert ports(nas['ports'])==ports(previous['ports']+old['services']['lampa-web']['ports'])
     assert {p['target'] for p in nas['ports']}=={9118,9121,9122}
     env=nas['environment']
-    assert env['LAMPA_URL']==previous['environment']['EXTRA_ORIGINS']==previous['environment']['LAMPA_SYNC_ORIGIN']
-    assert env['LAMPA_SYNC']=='true' and env['HOME_PROXY']=='1'
-    for name in ('NAS_HOST','NAS_GATEWAY','NAS_SUBNET','QBT_USER','QBT_PASSWORD','ZIDOO_HOST','ZIDOO_SMB_ROOT',
-                 'REQUIRE_HISTORY','PREVIEW','TORRSERVER_URL'):
+    assert 'LAMPA_URL' not in env and 'NAS_HOST' not in env
+    assert 'QBT_USER' not in env and 'TORRSERVER_URL' not in env
+    assert env['LAMPA_SYNC']==env['HOME_PROXY']==env['REQUIRE_HISTORY']==env['ALLOW_DOWNLOADS']=='true'
+    for name in ('NAS_SUBNET','QBT_PASSWORD','ZIDOO_HOST','ZIDOO_SMB_ROOT'):
         assert env[name]==previous['environment'][name],name
-    assert env['REQUIRE_HISTORY']=='1' and env['PREVIEW']=='0'
-    assert config('fixtures/lampac.yml',LAMPA_ZIDOO_HOST='')['services']['lampa-vault']['environment']['ZIDOO_HOST']==''
-    assert config('fixtures/lampac.yml',TORRSERVER_URL='http://media.test:8090')['services']['lampa-vault']['environment']['TORRSERVER_URL']=='http://media.test:8090'
+    other=config('fixtures/lampac.yml',NAS_IP='10.1.1.2')['services']['lampa-vault']
+    assert all(p['host_ip']=='10.1.1.2' for p in other['ports'])
+    assert other['environment']['ZIDOO_SMB_ROOT'].startswith('/mnt/smb/10.1.1.2#')
+    assert env['NAS_GATEWAY']=='auto'
+    # The Mac has no Linux routing table. Use the previous explicit gateway here.
+    env['NAS_GATEWAY']=previous['environment']['NAS_GATEWAY']
     assert current['volumes']['lampa_history_v2']['external']
     subprocess.run([sys.executable,'-B','-c',"""
 import start,downloads as b
-assert not b.PREVIEW and b.PASSWORD=='example'
+assert not b.PREVIEW and b.PASSWORD=='example' and b.USER=='admin' and b.TORRSERVER_MODE=='lampa'
 assert b.WEB_HOST=='192.168.10.20:9121'
 assert b.ORIGINS=={'http://192.168.10.20:9118','http://192.168.10.20:9121'}
 conf=start.nginx_config()

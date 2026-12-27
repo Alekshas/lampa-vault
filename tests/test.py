@@ -19,7 +19,7 @@ def launch():
     args = ['docker','compose','--env-file',os.devnull,'-f','deploy/compose.yml','config','--format','json']
     env = dict(os.environ,NAS_IP='192.168.10.20',NAS_SUBNET='192.168.10.0/24',MEDIA_DIR='/media/lampa',
                LAMPA_URL='http://client.test',QBT_PASSWORD='test-only: #123!',QBT_USER='')
-    for key in ('NAS_PORT','NAS_GATEWAY','QBT_NETWORK','QBT_URL','LAMPA_SYNC','NAS_PREVIEW','TORRSERVER_URL'):
+    for key in ('ALLOW_DOWNLOADS','NAS_PORT','NAS_GATEWAY','QBT_NETWORK','QBT_URL','LAMPA_SYNC','NAS_PREVIEW','TORRSERVER_URL'):
         env.pop(key,None)
     def config():
         return json.loads(subprocess.check_output(args,env=env))
@@ -27,16 +27,16 @@ def launch():
     assert set(cfg['services'])=={'lampa-vault'}
     item=cfg['services']['lampa-vault']
     auth=item['environment']
-    assert auth['QBT_USER']=='admin' and b.web_password(auth['QBT_PASSWORD'])==env['QBT_PASSWORD']
+    assert auth['QBT_USER']=='' and b.web_password(auth['QBT_PASSWORD'])==env['QBT_PASSWORD']
     assert auth['NAS_HOST']=='192.168.10.20:9121'
     assert auth['NAS_GATEWAY']=='' and auth['QBT_URL']=='http://qbittorrent:8080'
     assert auth['LAMPA_URL']==env['LAMPA_URL']
     assert auth['TORRSERVER_URL']==''
-    assert auth['PREVIEW']=='1'
+    assert auth['NAS_PREVIEW']==auth['ALLOW_DOWNLOADS']==''
     assert 'ZIDOO_HOST' not in auth and 'REQUIRE_HISTORY' not in auth
     assert cfg['networks']['downloads']['name']=='proxy'
     assert item['image']=='ghcr.io/alekshas/lampa-vault:'+b.VERSION
-    assert item['read_only'] and item['user']=='1000:1000'
+    assert item['read_only'] and 'user' not in item and 'USER 1000:1000' in (build.ROOT/'Dockerfile').read_text().splitlines()
     port,=item['ports']
     assert port['published']=='9121' and port['target']==9121
     mounts={v['target']:v for v in item['volumes']}
@@ -46,11 +46,15 @@ def launch():
     alt=config()
     assert alt['networks']['downloads']['name']=='arrstack'
     full=alt['services']['lampa-vault']['environment']
-    assert full['NAS_HOST']=='192.168.10.20:10009' and full['PREVIEW']=='0'
+    assert full['NAS_HOST']=='192.168.10.20:10009' and full['NAS_PREVIEW']=='0'
     assert full['NAS_GATEWAY']==env['NAS_GATEWAY']
     assert full['QBT_USER']=='another-user' and full['QBT_URL']==env['QBT_URL']
     assert full['LAMPA_SYNC']=='true' and auth['LAMPA_SYNC']=='false'
     assert full['TORRSERVER_URL']==env['TORRSERVER_URL']
+    env.update(ALLOW_DOWNLOADS='true',NAS_PREVIEW='')
+    assert config()['services']['lampa-vault']['environment']==dict(full,ALLOW_DOWNLOADS='true',NAS_PREVIEW='')
+    del env['ALLOW_DOWNLOADS']
+    env['NAS_PREVIEW']='0'
     for key in ('NAS_IP','NAS_SUBNET','MEDIA_DIR','LAMPA_URL','QBT_PASSWORD'):
         assert subprocess.run(args,env=dict(env,**{key:''}),capture_output=True).returncode!=0
     with tempfile.TemporaryDirectory() as work:

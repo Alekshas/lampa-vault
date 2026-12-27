@@ -13,12 +13,13 @@
 # Заполните .env или Portainer → Stack → Environment variables. Примеры условные.
 #   NAS_IP          локальный IPv4 самого NAS, например 192.168.10.20
 #   NAS_SUBNET      домашняя сеть в формате CIDR, например 192.168.10.0/24
-#   NAS_GATEWAY     необязательное исключение для доверенного шлюза Docker
+#   NAS_GATEWAY     только при необходимости, доверенный шлюз Docker или auto
+#   ALLOW_DOWNLOADS true разрешает менять загрузки. Уберите прежнюю NAS_PREVIEW.
 #   MEDIA_DIR       абсолютный путь к подготовленной папке на NAS
 #   LAMPA_URL       точный адрес доверенной страницы Lampa, включая http://
 #                   или https://, без пути и завершающего слеша
 #   QBT_PASSWORD    пароль WebUI qBittorrent без префикса raw:
-#   LAMPA_SYNC     true включает синхронизацию профиля только с LAMPA_URL при NAS_PREVIEW=0
+#   LAMPA_SYNC     true включает синхронизацию профиля только с LAMPA_URL, задайте ALLOW_DOWNLOADS явно
 #   QBT_URL        базовый адрес WebUI без пароля и пути, например http://downloads:9122
 #   QBT_USER        логин WebUI, по умолчанию admin
 #   QBT_NETWORK     общая сеть с qBittorrent, по умолчанию proxy
@@ -39,7 +40,7 @@
 # 0 раздач нормально. В каталоге видны только загрузки Lampa Vault.
 #
 # Первый запуск запрещает менять загрузки. История просмотров сохраняется.
-# Для скачивания и удаления через плагин задайте NAS_PREVIEW=0, обновите стек
+# Для скачивания и удаления через плагин задайте ALLOW_DOWNLOADS=true, обновите стек
 # и перезапустите Lampa. В результатах поиска торрентов удерживайте ОК на
 # раздаче и выберите «Скачать на NAS». Поиск должен уже работать в самой Lampa.
 # У сервера нет персональной авторизации. Скрипты разрешённой страницы Lampa
@@ -57,7 +58,6 @@ services:
   lampa-vault:
     image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.24
     restart: unless-stopped
-    user: "1000:1000"
     environment:
       NAS_HOST: "${NAS_IP:?Set NAS_IP}:${NAS_PORT:-9121}"
       NAS_SUBNET: "${NAS_SUBNET:?Set NAS_SUBNET}"
@@ -66,8 +66,9 @@ services:
       LAMPA_SYNC: "${LAMPA_SYNC:-false}"
       QBT_URL: "${QBT_URL:-http://qbittorrent:8080}"
       TORRSERVER_URL: "${TORRSERVER_URL:-}"
-      PREVIEW: "${NAS_PREVIEW:-1}"
-      QBT_USER: "${QBT_USER:-admin}"
+      ALLOW_DOWNLOADS: "${ALLOW_DOWNLOADS:-}"
+      NAS_PREVIEW: "${NAS_PREVIEW:-}"  # Совместимость с переменными прежнего стека
+      QBT_USER: "${QBT_USER:-}"
       QBT_PASSWORD: "raw:${QBT_PASSWORD:?Set QBT_PASSWORD}"
     networks: [downloads]
     ports:
@@ -85,8 +86,6 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
-    labels:
-      com.centurylinklabs.watchtower.enable: "false"
 
 volumes:
   history: {}
