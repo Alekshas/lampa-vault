@@ -2,6 +2,7 @@
 !Dockerfile
 !VERSION
 !container/start.py
+!container/gateway.py
 !container/nginx.conf
 !container/home-proxy.conf
 !container/bundle.py

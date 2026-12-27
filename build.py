@@ -14,14 +14,14 @@ import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT=Path(__file__).resolve().parent
-RUNTIME=('VERSION','container/start.py','container/nginx.conf','container/home-proxy.conf','server/backend.py','server/downloads.py','server/history.py',
+RUNTIME=('VERSION','container/start.py','container/gateway.py','container/nginx.conf','container/home-proxy.conf','server/backend.py','server/downloads.py','server/history.py',
          'server/zidoo.py','server/qbittorrent.py','server/settings.py','server/errors.py')
 PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.js','client/library.js',
                 'client/calendar.js','client/episodes.js','client/playback.js','client/files.js',
                 'client/downloads.js','client/sync.js','client/styles.css')
 TESTS=('test.py','test_qbt_url.py','test_history_start.py','test_main.py','test_chain.py','test_sync.py','test_split.py','smoke.py',
        'harness.js','test.js','test_chain.js','test_sync.js',
-       'fixtures/lampac.yml','fixtures/lampac-beta23.yml')
+       'fixtures/lampac.yml','fixtures/lampac-beta23.yml','test_gateway.py')
 DEPLOY=('deploy/compose.yml','deploy/portainer/START.txt','deploy/portainer/HELP.txt',
         'deploy/portainer/portainer.env.example')
 PLATFORMS=('linux/amd64','linux/arm64')
@@ -77,6 +77,9 @@ def stage(folder, source=ROOT):
         if name=='Dockerfile':
             # Only the pinned base image may carry a long hexadecimal value.
             scan=re.sub(rb'\AFROM python:3\.13-alpine@sha256:[a-f0-9]{64} AS base\n',b'',data)
+        if name=='container/gateway.py':
+            # Only these literal RFC 1918 ranges, never a deployment address.
+            scan=scan.replace(b"'172.16.0.0/12'",b'').replace(b"'192.168.0.0/16'",b'')
         if re.search(rb'192\.168\.|172\.16\.|/Users/|/mnt/tank/|/home/user/|[a-f0-9]{40}|-----BEGIN .*PRIVATE KEY|dckr_pat_',scan):
             raise SystemExit('Review private data before publishing: '+name)
         (folder/name).parent.mkdir(parents=True,exist_ok=True)
@@ -217,7 +220,7 @@ def main():
         for test in ('test_main.py','test_chain.py','test_sync.py'):
             print('\n'.join(line for line in run_test(test).splitlines()
                             if line.startswith('PASS ')),flush=True)
-        for suite in ('test_qbt_url.py','test_history_start.py',):
+        for suite in ('test_qbt_url.py','test_history_start.py','test_gateway.py'):
             result=run_test(suite,'-v')
             print(suite,next(line for line in result.splitlines() if line.startswith('Ran ')),flush=True)
         if not args.local:

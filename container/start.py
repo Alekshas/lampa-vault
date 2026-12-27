@@ -38,12 +38,13 @@ def preserve_history(path, required=True):
         print('NAS history snapshot ready',flush=True)
 
 def nginx_config():
+    from gateway import gateway_address
     from settings import WEB_HOST, ORIGINS, flag
     config=Path('nginx.conf').read_text()
-    gateway=os.getenv('NAS_GATEWAY','').strip()
+    gateway=gateway_address(os.getenv('NAS_GATEWAY',''))
     params=dict(NAS_HOST=WEB_HOST,
                 NAS_SUBNET=str(ipaddress.IPv4Network(os.environ['NAS_SUBNET'])),
-                GATEWAY_RULE=f'allow {ipaddress.IPv4Address(gateway)};' if gateway else '',
+                GATEWAY_RULE=f'allow {gateway};' if gateway else '',
                 CORS_MAP='\n    '.join('"%s" $http_origin;' % x for x in sorted(ORIGINS)))
     params['HOME_PROXY']=''
     if flag('HOME_PROXY'):
