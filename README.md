@@ -4,6 +4,16 @@
 
 [**Открыть YAML для Portainer**](https://raw.githubusercontent.com/Alekshas/lampa-vault/main/deploy/compose.yml) · [Установка](#установка-через-portainer) · [Переменные и устройство стека](deploy/README.md) · [Помощь](#если-что-то-не-работает) · [История версий](CHANGELOG.md)
 
+## Как это работает
+
+[![В Lampa выбираем две серии «Орбиты» из трёх, следим за загрузкой и продолжаем просмотр с 00:14](.github/media/lampa-vault.gif)](https://raw.githubusercontent.com/Alekshas/lampa-vault/main/.github/media/lampa-vault.mp4)
+
+[**Скачать полную запись с подсказками для пульта**](https://raw.githubusercontent.com/Alekshas/lampa-vault/main/.github/media/lampa-vault.mp4) · MP4 · 1:02 · 8,5 МБ
+
+В ролике мы выбираем две серии «Орбиты» из трёх и следим за загрузкой в **«Скачанных»**. Запускаем первую серию с NAS и выходим из плеера на **00:14**. В другом профиле браузера, подключённом к тому же Vault, кнопка **«Продолжить»** возвращает нас к этой сцене.
+
+<sub>Карточку сериала и результат поиска подготовили для съёмки. Загрузку через qBittorrent показали в ускоренном темпе. Для 3D-сцен адаптировали текстуры <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a> по лицензии <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</sub>
+
 ## Установка через Portainer
 
 **[Скачать ZIP для lampa.mx · 2.1.0-alpha.1](https://github.com/Alekshas/lampa-vault/releases/download/v2.1.0-alpha.1/lampa-vault-portainer-2.1.0-alpha.1.zip)** · [Страница предварительного выпуска](https://github.com/Alekshas/lampa-vault/releases/tag/v2.1.0-alpha.1)

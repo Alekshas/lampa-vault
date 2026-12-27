@@ -12,6 +12,10 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/image.yml
+!/.github/media/
+/.github/media/*
+!/.github/media/lampa-vault.gif
+!/.github/media/lampa-vault.mp4
 !/VERSION
 !/build.py
 
