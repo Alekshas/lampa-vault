@@ -177,7 +177,7 @@ function vaultHint(bar,key,rows,state){
     }else if(has('like') || has('viewed') || has('wath') || has('scheduled')){
         var watched=vaultDate(vaultDates['history:'+id]);
         glyph=has('like')?vaultIcons.heart:has('viewed')?vaultIcons.check:vaultIcons.later;
-        text=(has('like')?'Нравится':has('viewed')?'Уже смотрел':'На потом')+
+        text=(has('like')?'Нравится':has('viewed')?'Просмотрено':'На потом')+
             (watched && !has('viewed')?' · Смотрел '+watched:'');
     }else if(!state.resume && !matches(key).length && rows.length)text='Файлы удалены';
     if(!text){line.remove();return;}

@@ -170,7 +170,7 @@ function transfer(t){
     if(t.state==='allocating')return {kind:'allocating',label:'Выделение места'};
     if(/^(forcedMetaDL|metaDL)$/.test(t.state))return {kind:'metadata',label:'Получаю список файлов'};
     if(t.selectionStuck)return {kind:'stuck',label:'Докачка не началась'};
-    if(t.progress===1)return {kind:'ready',label:'На NAS'};
+    if(t.progress===1)return {kind:'ready',label:'Скачано'};
     if(/^(stopped|paused)/.test(t.state))return {kind:'paused',label:'Пауза'};
     if(t.state==='queuedDL')return {kind:'queued',label:'В очереди'};
     if(t.state==='stalledDL')return {kind:'stalled',label:'Ожидание данных'};
@@ -405,7 +405,7 @@ function feedMark(card){
         mark.innerHTML=diskIcon+'<span class="ln-disk-count"></span>';
         (age || card).appendChild(mark);
     }
-    mark.setAttribute('aria-label',(text?'На NAS · '+text:'На NAS')+(news?' · '+news.label:''));
+    mark.setAttribute('aria-label',(text?'Скачано · '+text:'Скачано')+(news?' · '+news.label:''));
     var countNode=mark.lastElementChild;
     countNode.textContent=text;
     if(news){
@@ -593,7 +593,7 @@ function removeCard(node,d,context){
     if(!hashes.length)return note('Карточка уже удалена');
     if(matches(key).some(function(t){return t.recoveryRequired;}))return note('Проверьте раздачу в qBittorrent');
     var origin=L.Activity.active(), owns=beginOpening(), controller='ln_remove_card', done=false, token, request;
-    var box=choiceBox('body','Удалить с NAS?',d.title||d.name||matches(key)[0].name,
+    var box=choiceBox('body','Удалить файлы?',d.title||d.name||matches(key)[0].name,
         'Проверяю раздачи…',context.film?'Удалить':'Удалить всё',answer);
     box.el.addClass('ln-card-veil');
     box.buttons.eq(1).attr('aria-disabled','true');
@@ -811,7 +811,7 @@ function cardActions(key,rows){
         !t.moreVideos && !problem(t) && (t.ready===1 || t.progress<1)){
         state={film:t.hash,waiting:!t.ready};
         if(state.waiting)state.title=shortStatus(rows);
-        else state.title=t.watch && t.watch.count?'Смотреть заново':'Смотреть с NAS';
+        else state.title=t.watch && t.watch.count?'Смотреть заново':'Смотреть';
     }
     if(resume && !state.waiting){
         state.title='Продолжить';
@@ -907,9 +907,9 @@ function updateButton(node){
     if(state.film){
         if(!trash.length){
             var removal={film:true,root:function(){return start && start.html || bar;}};
-            trash=bind(jq('<div class="full-start__button selector ln-trash" role="button" aria-label="Удалить с NAS">'+
+            trash=bind(jq('<div class="full-start__button selector ln-trash" role="button" aria-label="Удалить файлы">'+
                 '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+
-                '<path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7"/></svg><span>Удалить с NAS</span></div>'),function(){
+                '<path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7"/></svg><span>Удалить файлы</span></div>'),function(){
                 var rows=matches(key), current=cardActions(key,rows);
                 if(removal.reviewing || !current.film || current.film!==trash.data('hash'))return;
                 removal.where=L.Controller.enabled().name;

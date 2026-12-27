@@ -200,7 +200,7 @@ function restoreFile(t,f,where){
 function openSeasons(key,where,resume,remembered,startTasks,picker,restart,suggestion){
     if(closeSeries)closeSeries();
     var rows=fileMatches(key), tasks=[], owns=beginOpening();
-    var title=key.indexOf('ln-tv-')===0?'Все серии':'Раздачи NAS', warning='', active=L.Activity.active(), pos=0;
+    var title=key.indexOf('ln-tv-')===0?'Все серии':'Раздачи', warning='', active=L.Activity.active(), pos=0;
     var movie=active && (active.movie || active.card);
     if(movieKey(movie)===key)title=movie.title||movie.name||title;
     if(movieKey(movie)!==key)try{movie=L.Storage.get(cardSlot(key),'{}').data;}catch(e){}
@@ -457,7 +457,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             var other=t.files.filter(function(f){return f.video && !f.priority;}).length;
             var first=files[0], amount=volume(t.size);
             var stateLabel=releaseStatus(t);
-            if(stateLabel==='На NAS' && ready<files.length)stateLabel='Файлы недоступны';
+            if(stateLabel==='Скачано' && ready<files.length)stateLabel='Файлы недоступны';
             var desc=stateLabel+' · '+amount;
             if(other)desc+=' · Ещё '+counted(other,'файл','файла','файлов');
             var o=card(knownTitle || releaseTitle(t),desc,function(){
@@ -556,8 +556,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         }
         function taskCaption(t,count){
             var status=releaseStatus(t);
-            if(!tv)return status==='На NAS'?'Файлов: '+count:status;
-            return 'Раздача '+(tasks.indexOf(t)+1)+' · '+(status==='На NAS'?releaseTitle(t):status);
+            if(!tv)return status==='Скачано'?'Файлов: '+count:status;
+            return 'Раздача '+(tasks.indexOf(t)+1)+' · '+(status==='Скачано'?releaseTitle(t):status);
         }
         function findFile(h,id){
             var t=currentTask(h), f=t && t.files.filter(function(x){return x.id===id;})[0];
@@ -578,7 +578,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             var f=v.f, t=v.t, p=saved(t,f);
             var label=group.title+' · '+it.label;
             var detail=!fromStart && p.time && !finished(p)?'Продолжить с '+clock(p.time):status(v);
-            var box=choiceBox(root,'Воспроизвести через TorrServer?',title+' · '+label,detail,'Да',function(yes){
+            detail='Через TorrServer'+(detail && detail!=='Онлайн'?' · '+detail:'');
+            var box=choiceBox(root,'Смотреть без скачивания?',title+' · '+label,detail,'Да',function(yes){
                 if(ask===box)answer(yes);
             },true);
             box.el.addClass('ln-online');
@@ -834,7 +835,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 if(!alive() || revision!==stamp || ask || !page || page.owner!==h)return;
                 if(info.hash!==h || info.key!==key || !info.files || !info.files.length || !info.token)return note('Состав недоступен');
                 var total=(tv?torrentLabel(info)+' · ':'')+'Файлов в раздаче: '+info.files.length+' · Загружено ≈ '+volume(info.size)+' · Удаление необратимо';
-                var box=choiceBox(root,'Удалить раздачу с NAS?',info.name,total,'Удалить файлы',function(yes){
+                var box=choiceBox(root,'Удалить раздачу и файлы?',info.name,total,'Удалить файлы',function(yes){
                     if(ask===box)answer(yes);
                 });
                 ask=box;
@@ -916,10 +917,14 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 if(page || at!==i)season(i,true);
             }else if(i===(tv?groups.length:0) && (!page || page.mode!=='releases'))releases(true);
         }
+        function searchLabel(v){
+            if(!tv)return 'Найти фильм';
+            return episodeSlot(v.t,v.f).season>=0?'Найти серию':'Найти раздачу';
+        }
         function status(v){
             var f=v.f;
             if(f.url)return progressText(saved(v.t,f))||'▶ Смотреть';
-            if(savedSource(v.t,f))return canStream(f)?progressText(saved(v.t,f))||'TorrServer':'Найти раздачу';
+            if(savedSource(v.t,f))return canStream(f)?progressText(saved(v.t,f))||'Онлайн':searchLabel(v);
             var info=transfer(v.t);
             if(info.kind==='error')return (f.progress===1?'Недоступно': 'Ошибка')+' · '+pct(f.progress);
             if(info.kind==='checking')return 'Проверка файла';
@@ -967,7 +972,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             }
             if(!top && v && savedSource(v.t,v.f) && item.variants.length===1){
                 var p=saved(v.t,v.f), can=canStream(v.f), pointText=p.time && !finished(p)?clock(p.time):'';
-                var actionLabel=can?(pointText?'Продолжить с '+pointText:'Смотреть')+' через TorrServer':'Найти раздачу';
+                var actionLabel=can?(pointText?'Продолжить с '+pointText:'Смотреть')+' через TorrServer':searchLabel(v);
                 if(g.number>=0){
                     sourceInfo.find('b').text(item.label+(pointText?' · '+pointText+(p.duration?' из '+clock(p.duration):''):''));
                     sourceInfo.find('small').text(can?'Файл удалён. Раздача сохранена.':v.f.online?'Настройте TorrServer или найдите другую раздачу.':'У этой серии нет доступного источника.');
@@ -1050,7 +1055,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         }
         function counts(){
             if(page)return;
-            var label=g.planned?'На NAS '+g.ready+' из '+episodeCount(g.planned):'На NAS '+g.ready+' из '+g.items.length;
+            var label='Скачано '+g.ready+' из '+(g.planned?episodeCount(g.planned):g.items.length);
             var size=0, linked=[], hasActive=false;
             g.items.forEach(function(it){
                 if(it.best && savedSource(it.best.t,it.best.f) && canStream(it.best.f))linked.push(it.episode);
@@ -1072,7 +1077,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             cell.toggleClass('ln-spoiler',!!(it.still && hideStill && hideStill(it.episode)));
             paintStill(cell,it.still);
             if(it.air){
-                var line=it.air.aired?'Найти раздачу':airLabel(it.air.date);
+                var line=it.air.aired?'Найти серию':airLabel(it.air.date);
                 if(cell.data('lnStamp')==='air:'+line+it.fresh)return;
                 cell.data('lnStamp','air:'+line+it.fresh).toggleClass('ln-fresh',it.fresh)
                     .toggleClass('ln-future',!it.air.aired).toggleClass('ln-search',it.air.aired)
@@ -1103,7 +1108,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(source && (v.f.url || archive)){
                 var duration=p.duration?clock(p.duration):'';
                 line=finished(p)?'✓ '+(duration || 'Просмотрено'):p.time?clock(p.time)+(duration?' из '+duration:''):
-                    archive?(stream?'TorrServer':'Найти раздачу'):duration || volume(v.f.size);
+                    archive?(stream?'Онлайн':searchLabel(v)):duration || volume(v.f.size);
             }else if(!source && (v.f.url || archive)){
                 cell.toggleClass('ln-partial',started(p) && !finished(p));
                 line=finished(p)?'✓':p.time?clock(p.time):'';
@@ -1498,7 +1503,7 @@ function details(h,where,key,more,explicit,resumeId,restart,selection) {
                     playlist.push(item);playableFiles.push(f);
                     if(resumeId===f.id)resumeItem=item;
                 }
-                var info=f.url ? 'Смотреть с NAS' : problem(t) ? problem(t)+' · '+pct(f.progress) :
+                var info=f.url ? 'Смотреть' : problem(t) ? problem(t)+' · '+pct(f.progress) :
                     /^checking/.test(t.state) ? 'Проверка файла' : f.progress===1 ? 'Файл недоступен' :
                     t.selectionStuck || t.state==='queuedDL' ? releaseStatus(t) : pct(f.progress);
                 var status=saved(t,f);
@@ -1528,11 +1533,11 @@ function details(h,where,key,more,explicit,resumeId,restart,selection) {
             }
             note('Файл недоступен. Выберите другую серию.');
         }
-        if(!t.pick && !more && playlist.length)rows.push({title:'История просмотра на NAS',
+        if(!t.pick && !more && playlist.length)rows.push({title:'История просмотра',
             subtitle:'Отметить просмотренное или сбросить прогресс',onSelect:function(){manageHistory(groupKey(t),where);}});
         if(!t.pick && !more) rows.push({title:'Обновить',subtitle:rows.length ? 'Воспроизведение доступно после загрузки файла' : 'Нет доступных видеофайлов',
             onSelect:function(){details(h,where,key);}});
-        if(!t.pick && !more)rows.push({title:'Раздачи NAS',onSelect:function(){openSeasons(groupKey(t),where,null,null,true);}});
+        if(!t.pick && !more)rows.push({title:'Раздачи',onSelect:function(){openSeasons(groupKey(t),where,null,null,true);}});
         show(safe(label)+' · '+state(t),rows,t.pick ? abandon : cancel);
     }
 }
