@@ -1,10 +1,17 @@
 // The catalogue owns its filter state. A nested card or an old network callback
 // must never redraw a different activity or steal the controller from a dialog.
 var vaultGridOwner=null;
-var vaultTabs=['Все','Смотрю','Скачанные','Хочу посмотреть','Просмотрено','Нравится'];
+var vaultTabs=['Все','Смотрю','Скачанные','На потом','Просмотрено','Нравится'];
 var vaultTypes=['Все','Фильмы','Сериалы'];
 var vaultOrders=['По активности','Недавно добавленные','Недавно смотрел','Давно смотрел',
     'По названию','По году выхода','По рейтингу TMDB','По размеру'];
+var vaultHoldSlot='lv_poster_hold', vaultHeld=false;
+function vaultHoldSeen(){
+    if(vaultHeld)return;
+    vaultHeld=true;
+    try{L.Storage.set(vaultHoldSlot,1);}catch(e){}
+    vaultGridHeading();
+}
 function vaultGridHeading(){
     return vaultGridOwner && vaultGridOwner.heading();
 }
@@ -53,11 +60,12 @@ function vaultDate(stamp){
     var months='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
     return d.getDate()+' '+months[d.getMonth()]+' '+d.getFullYear();
 }
-function vaultLabel(e,tab){
+function vaultLabel(e,tab,poster){
     var rows=e.rows, news=notices[e.key], status=shortStatus(rows);
-    var mark=e.stream?'stream':rows.length?'disk':'', text='', tone='', amount, total, pctDone;
+    var mark='', text='', tone='', amount, total, pctDone;
+    var year=vaultYear(e.card||poster||{})||'';
+    if(tab<2)mark=e.stream?'stream':rows.length?'disk':'';
     if(tab===2){
-        mark='';
         amount=vaultAmount(rows);
         total=rows.reduce(function(n,t){return n+(t.size||0);},0);
         if(status.indexOf('Загрузка')===0 && total){
@@ -66,27 +74,26 @@ function vaultLabel(e,tab){
             text=pctDone+'%';
         }else text=status;
         if(!status || mark)text=[text,total?volume(amount):''].filter(Boolean).join(' · ');
-    }else if(tab===3){
-        text=vaultYear(e.card||{})||'';
-    }else if(tab===4 || tab===5){
-        text=vaultDate(e.lastWatched)||(tab===5?'Нравится':'Просмотрено');
-        tone=e.watched?'check':'heart';
+    }else if(tab===3 || tab===5){
+        text=year;
+    }else if(tab===4){
+        text=vaultDate(e.lastWatched);
     }else if(e.watching && e.caption){
         text=e.caption;
     }else if(news){
         text=news.label;tone='fresh';
     }else if(e.later){
-        text='Хочу посмотреть';tone='later';
+        text='На потом';tone='later';
     }else if(e.watched || e.liked){
         text=vaultDate(e.lastWatched)||(e.liked?'Нравится':'Просмотрено');
         tone=e.liked?'heart':'check';
     }else{
-        text=status || e.caption || (rows.length?downloadedSize(rows).replace(/\./g,','):'');
+        text=status || e.caption || year;
     }
     return {text:String(text),mark:mark,tone:tone,pct:pctDone};
 }
 function vaultPaint(node,e,tab){
-    var info=vaultLabel(e,tab), token=JSON.stringify(info);
+    var info=vaultLabel(e,tab,node.lvPoster), token=JSON.stringify(info);
     if(node.lvLabel===token)return;
     node.lvLabel=token;
     var box=jq(node), line=box.find('.card__age').first();
@@ -95,7 +102,10 @@ function vaultPaint(node,e,tab){
     [info.mark,info.tone].forEach(function(icon){
         if(icon)jq('<span class="lv-mark lv-'+icon+'">'+(icon==='fresh'?'':vaultIcons[icon]||'')+'</span>').appendTo(line);
     });
-    jq('<span class="lv-text"></span>').text(info.text).appendTo(line);
+    // Let a long file name shrink without taking the playback position with it.
+    var stamp=/ · \d+:\d+(?::\d+)?$/.exec(info.text);
+    jq('<span class="lv-text"></span>').text(stamp?info.text.slice(0,stamp.index):info.text).appendTo(line);
+    if(stamp)jq('<span class="lv-clock"></span>').text(stamp[0]).appendTo(line);
     line.toggleClass('lv-news',info.tone==='fresh');
     box.find('.lv-loading').remove();
     if(typeof info.pct==='number')jq('<span class="lv-loading"></span>').css('width',info.pct+'%').appendTo(box.find('.card__view').first());
@@ -108,12 +118,12 @@ function vaultCatalog(object){
         return n>=0 && n<count && n%1===0?n:fallback;
     }
     var tab=choice(object.lvTab,vaultTabs.length,0), type=choice(object.lvType,vaultTypes.length,0);
-    var options=tab===2?vaultOrders:vaultOrders.slice(0,-1);
-    var order=choice(object.lvOrder,options.length,[0,0,7,1,2,0][tab]);
+    var order=choice(object.lvOrder,tab===2?vaultOrders.length:vaultOrders.length-1,[0,0,7,1,2,0][tab]);
     var toolbar=jq('<div class="lv-tabs" role="tablist"></div>');
-    var section=-1, root, list=[], map=Object.create(null), ready=false, timer, owner={heading:heading,queue:queue};
+    var section=-1, root, reset, list=[], map=Object.create(null), ready=false, timer, owner={heading:heading,queue:queue};
     var comp=L.Maker.make('Category',object);
-    var context={where:'content',root:function(){return root;}};
+    var context={where:'content',downloads:tab===2,root:function(){return root;}};
+    if(!vaultHeld && !preview)try{vaultHeld=Number(L.Storage.get(vaultHoldSlot,'0'))===1;}catch(e){}
     object.page=1;
     function current(){return !context.dead && vaultGridOwner===owner && L.Activity.active()===object;}
     function content(){return current() && !context.reviewing && L.Controller.enabled().name==='content';}
@@ -125,11 +135,13 @@ function vaultCatalog(object){
             warning=lastHeading.warning?' '+lastHeading.warning:'';
         }
         object.title=title;
+        var hint=!preview && !vaultHeld && list.length && !space?' Удерживайте ОК на постере для меню':'';
         var head=jq('.head__title').first();
-        if(head.text()!==title+space+warning){
+        if(head.text()!==title+space+warning+hint){
             head.text(title);
             if(space)jq('<span class="lv-space"></span>').text(space).appendTo(head);
             if(warning)jq('<span class="lv-space ln-deficit"></span>').text(warning).appendTo(head);
+            if(hint)jq('<span class="lv-space lv-hold"></span>').text(hint).appendTo(head);
         }
         return true;
     }
@@ -139,21 +151,23 @@ function vaultCatalog(object){
     }
     function filters(){
         if(!content())return;
-        var next=type;
-        function apply(sort){
-            if(next!==type || sort!==order)select(tab,next,sort);
-        }
-        function choices(){
-            return vaultTypes.map(function(label,i){
-                return {title:label,heading:i===0?'Тип':'',checked:i===next,stay:true,run:function(redraw){
-                    next=i;
-                    redraw(choices(),i);
+        var common=tab===2?[0,4,1,7]:[0,4,1], more=[2,3,5,6], selected=more.indexOf(order);
+        function sorting(ids,heading){
+            return ids.map(function(id,i){
+                return {title:vaultOrders[id],heading:i===0?heading:'',checked:id===order,run:function(){
+                    if(id!==order)select(tab,type,id);
                 }};
-            }).concat(options.map(function(label,i){
-                return {title:label,heading:i===0?'Порядок':'',checked:i===order,run:function(){apply(i);}};
-            }));
+            });
         }
-        vaultDrawer({title:'Фильтры и сортировка',rows:choices(),focus:next,cancel:function(){apply(order);}});
+        var rows=vaultTypes.map(function(label,i){
+            return {title:label,heading:i===0?'Тип':'',checked:i===type,run:function(){
+                if(i!==type)select(tab,i,order);
+            }};
+        }).concat(sorting(common,'Сортировка'));
+        rows.push({title:'Другие варианты',subtitle:selected>=0?vaultOrders[order]:'',stay:true,run:function(render,i){
+            render(sorting(more,'Другие варианты сортировки'),Math.max(0,selected),function(){render(rows,i);});
+        }});
+        context.dismiss=vaultDrawer({title:'Фильтры',rows:rows,focus:type,closed:function(){context.dismiss=null;}});
     }
     function hold(e){
         var node=e.target;
@@ -222,6 +236,12 @@ function vaultCatalog(object){
         if(right>nav.scrollLeft+nav.clientWidth)nav.scrollLeft=right-nav.clientWidth;
     }
     function cards(){
+        if(reset){
+            section=-1;
+            L.Controller.collectionSet(reset.parent());
+            L.Controller.collectionFocus(reset,reset.parent());
+            return;
+        }
         if(!comp.items.length)return;
         section=-1;
         L.Controller.collectionSet(root);
@@ -231,18 +251,24 @@ function vaultCatalog(object){
         var up=control.up, down=control.down, left=control.left, right=control.right, toggle=control.toggle;
         control.up=function(){
             if(section>=0)back('head');
-            else if(comp.last && comp.items.length && comp.last.offsetTop===comp.items[0].render(true).offsetTop)focusTab(tab);
+            else if(reset || comp.last && comp.items.length && comp.last.offsetTop===comp.items[0].render(true).offsetTop)focusTab(tab);
             else up();
         };
-        control.down=function(){if(section<0)down();else cards();};
+        control.down=function(){if(section>=0)cards();else if(!reset)down();};
         control.left=function(){
-            if(section<0)left();
-            else if(section)focusTab(section-1);
+            if(section<0 && !reset)left();
+            else if(section>0)focusTab(section-1);
             else back('menu');
         };
-        control.right=function(){if(section<0)right();else focusTab(section+1);};
+        control.right=function(){
+            if(section>=0)focusTab(section+1);
+            else if(reset)focusTab(vaultTabs.length);
+            else right();
+        };
         control.toggle=function(){
-            if(section>=0 || !comp.items.length)focusTab(section<0?tab:section);
+            if(section>=0)focusTab(section);
+            else if(reset)cards();
+            else if(!comp.items.length)focusTab(tab);
             else toggle();
             queue();
         };
@@ -259,13 +285,15 @@ function vaultCatalog(object){
                     if(i===tab)cards();else select(i,type,undefined);
                 }).appendTo(toolbar);
         });
-        var caption=(type?vaultTypes[type]+' · ':'')+options[order];
+        var caption='Фильтры'+(type?' · '+vaultTypes[type]:'');
         jq('<div class="lv-filter selector" role="button">'+vaultIcons.filter+'<span></span></div>')
             .on('hover:enter',filters).appendTo(toolbar).find('span').text(caption);
         collect();
         if(!list.length){
             var message=type?'В этой вкладке нет '+(type===1?'фильмов':'сериалов'):'Здесь пока пусто';
-            jq('<div class="lv-empty"></div>').text(message).appendTo(comp.body);
+            var empty=jq('<div class="lv-empty"></div>').text(message).appendTo(comp.body);
+            if(type)reset=jq('<div class="lv-reset selector" role="button">Показать все типы</div>')
+                .on('hover:enter',function(){select(tab,0,order);}).appendTo(empty);
             ready=true;comp.activity.loader(false);return;
         }
         // Restore only the pages that were visible before a membership change.

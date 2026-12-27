@@ -12,11 +12,13 @@
 .lv-ico{margin-right:.67em}
 .lv-note,.lv-tick{font-size:.87em;color:#c0c6d0;margin-left:auto;padding-left:.6em;max-width:50%;overflow:hidden;white-space:nowrap;display:block;text-overflow:ellipsis}
 .lv-tick{color:#b4d7ff;font-size:1em}
+.lv-note+.lv-tick{margin-left:0}
 .lv-option.lv-active,.lv-option.focus{color:#181d25;background:white;font-weight:600}
 .lv-option.lv-active .lv-note,.lv-option.focus .lv-note,.lv-active .lv-tick{color:#414c5b;font-weight:400}
 .lv-rule{position:relative;margin-top:1.3em}
 .lv-rule:before{content:'';position:absolute;top:-.65em;left:.7em;right:.7em;height:1px;background:#ffffff25}
 .lv-option.lv-danger:not(.lv-active),.lv-danger:not(.lv-active) .lv-note{color:#ff9899}
+.lv-option.lv-danger.lv-active,.lv-danger.lv-active .lv-note{color:#9e2228}
 .lv-dense .lv-option{min-height:2.39em}
 .lv-dense .lv-drawer-title{font-size:1.8em}
 .lv-hint{display:flex;align-items:center;font-size:1.15em;line-height:1.38;color:#f4f4f6;margin:.7em 0 1em}

@@ -9,7 +9,8 @@ var vaultIcons={
     filter:vaultLine('M2 7H6M10 7H22M2 17H14M18 17H22M10 7A2 2 0 1 1 6 7 2 2 0 1 1 10 7M18 17A2 2 0 1 1 14 17 2 2 0 1 1 18 17'),
     later:vaultLine('M6 4Q6 2.7 7.3 2.7H16.7Q18 2.7 18 4V21L12 16.8 6 21Z'),
     heart:vaultLine('M12 21L3.8 13Q-1 7 4.5 3.8 8 1.7 12 6 16 1.7 19.5 3.8 25 7 20.2 13Z'),
-    hide:vaultLine('M5 12H19M22 12A10 10 0 1 1 2 12 10 10 0 1 1 22 12'),
+    lists:vaultLine('M3 5H4M3 12H4M3 19H4M9 5H21M9 12H21M9 19H21'),
+    eye:vaultLine('M2 12Q12 -3 22 12Q12 27 2 12ZM15 12A3 3 0 1 1 9 12 3 3 0 1 1 15 12'),
     more:vaultLine('M4 12h1m6.5 0h1m6.5 0h1'),fresh:'<i class="lv-dot"></i>',
     trash:vaultLine('M3 6H21M9 6V3H15V6M5 6L6 21H18L19 6M10 10V17M14 10V17')
 };
@@ -18,7 +19,7 @@ function vaultDrawer(o){
     if(vaultPanel || !o.rows.length)return;
     var where=L.Controller.enabled().name, owner=L.Activity.active(), name='lv_drawer';
     var el=jq('<div class="lv-shade"><div class="lv-drawer" role="dialog" aria-modal="true"><div class="lv-options"></div></div></div>').appendTo('body');
-    var panel=el.find('.lv-options'), at=0, items, rows, dead=false;
+    var panel=el.find('.lv-options'), at=0, items, rows, previous, dead=false;
     vaultPanel=el;
     function valid(){return !dead && owner===L.Activity.active() && L.Controller.enabled().name===name;}
     function close(restore,run){
@@ -32,7 +33,11 @@ function vaultDrawer(o){
         back(where);
         if(owner===L.Activity.active() && run)run();
     }
-    function cancel(){if(valid())close(true,o.cancel);}
+    function cancel(){
+        if(!valid())return;
+        if(previous)previous(render);
+        else close(true,o.cancel);
+    }
     function focus(i){
         if(!valid())return;
         at=Math.min(rows.length-1,Math.max(0,i));
@@ -45,10 +50,12 @@ function vaultDrawer(o){
         if(b.top<v.top)area.scrollTop+=b.top-v.top;
         if(b.bottom>v.bottom)area.scrollTop+=b.bottom-v.bottom;
     }
-    function render(options,selected){
+    function render(options,selected,onBack){
         if(!valid())return;
         rows=options;
+        previous=onBack;
         panel.empty();
+        panel[0].scrollTop=0;
         jq('<div class="lv-drawer-title"></div>').text(o.title).appendTo(panel);
         if(o.subtitle)jq('<div class="lv-sub"></div>').text(o.subtitle).appendTo(panel);
         panel.toggleClass('lv-dense',rows.length>8);
@@ -63,7 +70,7 @@ function vaultDrawer(o){
             item.on('hover:hover',function(){if(at!==i)focus(i);})
                 .on('hover:enter',function(){
                     if(!valid() || rows!==options || !el[0].contains(this))return;
-                    if(r.stay)r.run(render);
+                    if(r.stay)r.run(render,i);
                     else close(true,r.run);
                 });
         });
@@ -85,10 +92,9 @@ function vaultDrawer(o){
 function vaultLong(node,d,context){
     if(vaultPanel || context.reviewing || context.dead)return;
     var key=d.lnGroup||movieKey(d), tasks=fileMatches(key), local=matches(key);
-    var entry=vaultEntries().filter(function(e){return e.key===key;})[0]||{};
+    function current(){return vaultEntries().find(function(e){return e.key===key;})||{};}
+    var entry=current();
     var point=continuation(tasks), rows=[], title=d.title||d.name||(tasks[0]||{}).name;
-    var fav=vaultFavorites();
-    function has(kind){return (fav[kind]||[]).some(function(id){return String(id)===String(d.id);});}
     function restore(){
         if(!context.dead && document.body.contains(node)){
             L.Controller.collectionFocus(node,context.root());
@@ -98,38 +104,67 @@ function vaultLong(node,d,context){
     function change(kind){
         if(!vaultLocal())return note('Для локальных отметок выключите синхронизацию CUB');
         var prev=(vaultFavorites().card||[]).find(function(c){return String(c.id)===String(d.id);});
-        if(prev && movieKey(prev)!==key)return note('В Lampa этот номер уже занят другой карточкой');
+        if(prev && (!vaultKnown(prev) || movieKey(prev)!==key))return note('В Lampa этот номер уже занят другой карточкой');
         var card=cardData(d,key);
         if(!card)return note('Сначала откройте карточку');
-        if(kind==='wath' && has('scheduled')){
-            ['scheduled','wath'].forEach(function(k){if(has(k))L.Favorite.remove(k,card);});
-        }else L.Favorite.toggle(kind,card);
+        if(prev)card.id=prev.id;
+        // A sync while the drawer was open may have already applied this action.
+        var now=current();
+        if(!!now[kind]!==!!entry[kind])return restore();
+        if(kind==='liked')L.Favorite.toggle('like',card);
+        else if(kind==='later'){
+            if(now.scheduled)L.Favorite.remove('scheduled',card);
+            if(!now.scheduled || now.wath)L.Favorite.toggle('wath',card);
+        }else if(kind==='watching' && now.thrown && now.autoWatching &&
+                (now.history || now.like || now.wath || now.book || fileMatches(key).length)){
+            // Unhide without pinning a manual mark if another list or file keeps the card.
+            L.Favorite.remove('thrown',card);
+        }else if(kind==='watching' && now.watching && !now.autoWatching && (now.look || now.continued)){
+            L.Favorite.remove(now.continued?'continued':'look',card);
+        }else{
+            if(kind==='watched' && now.autoWatched)return restore();
+            // Lampa replaces the previous mark. Keep a scheduled title in the
+            // separate watchlist when changing its viewing status.
+            if(now.scheduled && !now.wath)L.Favorite.toggle('wath',card);
+            L.Favorite.toggle(kind==='watched'?'viewed':now.watching?'thrown':'look',card);
+        }
         vaultGridRefresh();
         restore();
     }
-    function status(kind,label,ico,checked,divider){
-        rows.push({title:label,checked:checked,icon:ico,divider:divider,run:function(){change(kind);}});
+    function status(kind,label,icon,detail){
+        var checked=!!entry[kind];
+        if(kind==='watched' && entry.autoWatched)return {title:label,icon:icon,checked:true,subtitle:'По истории',
+            stay:true,run:function(){note('Фильм досмотрен. Этот статус определяется по истории просмотра.');}};
+        return {title:detail && checked?'Убрать из «'+label+'»':label,icon:icon,checked:checked,run:function(){change(kind);}};
+    }
+    function lists(render,index){
+        var options=[status('later','На потом',vaultIcons.later,true),status('watching','Смотрю',vaultIcons.play,true),
+            status('watched','Просмотрено',vaultIcons.eye,true)];
+        options[0].heading='Мои списки';
+        render(options,0,function(redraw){redraw(rows,index);});
     }
     if(point)rows.push({title:'Продолжить',icon:point.online?vaultIcons.stream:vaultIcons.play,subtitle:point.label,
         run:function(){openSeasons(key,context.where,point);}});
-    if(tasks.length)rows.push({title:'Файлы',icon:diskIcon,subtitle:counted(tasks.length,'раздача','раздачи','раздач'),
+    if(tasks.length)rows.push({title:'Файлы',icon:diskIcon,
         run:function(){openFiles(key,context.where,true);}});
-    if(vaultKnown(d) && vaultLocal() && L.Favorite && L.Favorite.toggle){
-        status('wath','Хочу посмотреть',vaultIcons.later,entry.later,!!rows.length);
-        status('like','Нравится',vaultIcons.heart,entry.liked);
-        status('viewed','Уже смотрел',vaultIcons.check,has('viewed'));
-        if(entry.watching || has('thrown'))status('thrown',has('thrown')?'Вернуть в «Смотрю»':'Убрать из «Смотрю»',vaultIcons.hide,false);
+    if(!d.lnLocal && vaultKnown(d) && vaultLocal() && L.Favorite && L.Favorite.toggle){
+        if(!tasks.length && !entry.watching)rows.push(status('later','На потом',vaultIcons.later));
+        var like=status('liked','Нравится',vaultIcons.heart);
+        like.divider=!!tasks.length;
+        rows.push(like,{title:'Мои списки',icon:vaultIcons.lists,stay:true,run:lists});
     }
-    if(context.native && !d.lnLocal)rows.push({title:'Ещё',icon:vaultIcons.more,divider:true,run:function(){
+    if(context.native && !d.lnLocal)rows.push({title:'Ещё',icon:vaultIcons.more,divider:!!rows.length,run:function(){
         restore();
         context.native();
     }});
-    if(local.length && !preview)rows.push({title:'Удалить с NAS',danger:true,icon:vaultIcons.trash,subtitle:downloadedSize(local).replace(/\./g,','),
+    if(context.downloads===true && local.length && !preview)rows.push({title:'Удалить файлы',danger:true,icon:vaultIcons.trash,
+        subtitle:downloadedSize(local).replace(/\./g,',')||'Размер неизвестен',
         run:function(){if(!context.dead)removeCard(node,{lnGroup:key,title:title},context);}});
     if(!rows.length)return;
     context.reviewing=true;
     context.dismiss=vaultDrawer({title:title,subtitle:d.lnLocal?'':[(key.indexOf('ln-tv-')===0?'Сериал':'Фильм'),vaultYear(d)||''].filter(Boolean).join(' · '),
         rows:rows,cancel:restore,closed:function(){context.reviewing=false;context.dismiss=null;}});
+    if(context.dismiss && typeof vaultHoldSeen==='function')vaultHoldSeen();
 }
 function vaultHold(e){
     var node=e.target, card=node && node.card_data;
