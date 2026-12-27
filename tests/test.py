@@ -262,10 +262,13 @@ class Test(unittest.TestCase):
                 return runpy.run_path('settings.py')
         previous=read(NAS_HOST=ip+':9121',HOME_PROXY='1',LAMPA_URL=page,PREVIEW='0',
                       REQUIRE_HISTORY='1',LAMPA_SYNC='true')
+        legacy=read(NAS_HOST=ip+':9121',HOME_PROXY='1',EXTRA_ORIGINS=page,PREVIEW='0',
+                    REQUIRE_HISTORY='1',LAMPA_SYNC_ORIGIN=page)
         home=dict(NAS_IP=ip,HOME_PROXY='true',REQUIRE_HISTORY='true',LAMPA_SYNC='true')
         current=read(**home,ALLOW_DOWNLOADS='true')
         for key in ('WEB_HOST','ORIGINS','LAMPA_ORIGIN','PREVIEW','SYNC_ORIGIN','REQUIRE_HISTORY'):
             self.assertEqual(current[key],previous[key])
+            self.assertEqual(current[key],legacy[key])
         disabled=read(**home,ALLOW_DOWNLOADS='false')
         self.assertTrue(disabled['PREVIEW'])
         self.assertEqual(disabled['SYNC_ORIGIN'],page)

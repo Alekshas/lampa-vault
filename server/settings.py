@@ -38,14 +38,15 @@ PREVIEW = not flag('ALLOW_DOWNLOADS') if explicit_downloads else binary_setting(
 REQUIRE_HISTORY = flag('REQUIRE_HISTORY')
 # Keep the two separate origins of installed beta.23 stacks on an image-only update.
 page = os.getenv('LAMPA_URL','').strip()
+legacy = os.getenv('EXTRA_ORIGINS','').strip()
+legacy_sync = os.getenv('LAMPA_SYNC_ORIGIN','').strip()
 if flag('HOME_PROXY'):
     address, _, port = WEB_HOST.partition(':')
     local_page = f'http://{IPv4Address(address)}:9118'
     if port != '9121' or (page and page != local_page):
         raise ValueError('HOME_PROXY requires Vault on 9121 and Lampa on 9118 at the same IPv4 address')
-    page = local_page
-legacy = os.getenv('EXTRA_ORIGINS','').strip()
-legacy_sync = os.getenv('LAMPA_SYNC_ORIGIN','').strip()
+    if not (legacy or legacy_sync):
+        page = local_page
 if (page and (legacy or legacy_sync)) or ('LAMPA_SYNC' in os.environ and legacy_sync):
     raise ValueError('Use LAMPA_URL with LAMPA_SYNC or the previous origin settings')
 ORIGINS = {LAMPA_ORIGIN, page} if page else {LAMPA_ORIGIN} | {s.strip() for s in legacy.split(',') if s.strip()}
