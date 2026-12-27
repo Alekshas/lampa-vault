@@ -6,6 +6,10 @@
 
 ## Установка через Portainer
 
+**[Скачать ZIP для lampa.mx · 2.1.0-alpha.1](https://github.com/Alekshas/lampa-vault/releases/download/v2.1.0-alpha.1/lampa-vault-portainer-2.1.0-alpha.1.zip)** · [Страница предварительного выпуска](https://github.com/Alekshas/lampa-vault/releases/tag/v2.1.0-alpha.1)
+
+В архиве откройте `START.txt`. Для установки через Web editor следуйте инструкции ниже. При обновлении с beta.24 достаточно [заменить образ](deploy/README.md#установка-через-docker-compose) в прежнем стеке.
+
 Если вы смотрите через **lampa.mx**, а на NAS уже работает **qBittorrent 5.x** в Docker, добавьте один контейнер Vault. Адрес запуска Lampa остаётся прежним. Отдельно устанавливать Lampac, nginx или TorrServer не нужно.
 
 Понадобятся Portainer с Docker Standalone, NAS на AMD64 или ARM64 и работающий поиск торрентов в Lampa. Образ скачивается без входа в GitHub. Если вам прислали ZIP, используйте [инструкцию из архива](deploy/portainer/START.txt).
