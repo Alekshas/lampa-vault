@@ -103,7 +103,7 @@ async function checkStream(entry,origin){
   assert.equal(preflight.headers.get('access-control-allow-origin'),client);
   assert.match(preflight.headers.get('access-control-allow-methods'),/\bPOST\b/);
   assert.match(preflight.headers.get('access-control-allow-headers'),/\bx-lampa-vault\b/i);
-  assert.match(preflight.headers.get('access-control-allow-headers'),/\bx-lampa-nas\b/i);
+  assert.doesNotMatch(preflight.headers.get('access-control-allow-headers'),/\bx-lampa-nas\b/i);
   const browser=await web(client);
   assert.equal(browser.resume,301);
   await checkStream(browser.play,client);

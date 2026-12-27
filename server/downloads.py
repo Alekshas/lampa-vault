@@ -76,10 +76,6 @@ def get(h):
           'Раздача уже существует вне Lampa Vault. Ничего не изменено.')
     return rows[0]
 
-# The initial test film was added manually, before cards were available.
-KNOWN_CARDS = json.loads(os.getenv('NAS_CARDS') or '{}')
-
-
 def disk_free():
     # Never substitute the container filesystem for the media mount.
     try:
@@ -178,7 +174,7 @@ def snapshot(t):
     tags = flags(t)
     row = dict(failure=failure(t), hash=t['hash'], name=t['name'], state=t['state'], progress=t['progress'],
                 size=t['size'], left=remaining(t), speed=t['dlspeed'], pick=PICK in tags,
-                key=next((x for x in tags if re.fullmatch('ln-(movie|tv)-[0-9]+', x)), KNOWN_CARDS.get(t['hash'],'')))
+                key=next((x for x in tags if re.fullmatch('ln-(movie|tv)-[0-9]+', x)), ''))
 
     if mixed_selection(t):
         row.update(pick=False, failure='draft', recoveryRequired=True)

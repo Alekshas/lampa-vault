@@ -11,7 +11,6 @@ from errors import Issue, check
 from qbittorrent import resolve_nnm
 
 CLIENT_HEADER = 'X-Lampa-Vault'
-LEGACY_HEADER = 'X-Lampa-NAS'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -20,7 +19,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Access-Control-Allow-Origin', self.headers['Origin'])
             self.send_header('Vary', 'Origin')
             self.send_header('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS')
-            self.send_header('Access-Control-Allow-Headers', f'{CLIENT_HEADER}, {LEGACY_HEADER}, Content-Type, Range')
+            self.send_header('Access-Control-Allow-Headers', f'{CLIENT_HEADER}, Content-Type, Range')
             self.send_header('Access-Control-Max-Age', '300')
         super().end_headers()
 
@@ -63,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', mime)
             self.end_headers()
             return
-        client = self.headers.get(CLIENT_HEADER, self.headers.get(LEGACY_HEADER))
+        client = self.headers.get(CLIENT_HEADER)
         check(client == '1' and self.headers.get_content_type() == 'application/json')
         host = self.headers.get('Host','')
         check(host == vault.WEB_HOST and

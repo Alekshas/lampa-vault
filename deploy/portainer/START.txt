@@ -37,8 +37,9 @@ Portainer · Docker Standalone · qBittorrent 5.x
    Если Portainer сообщает об ошибке кавычек, см. HELP.txt.
 
    Если сеть отличается от proxy, добавьте QBT_NETWORK с её именем.
+   Другой адрес WebUI укажите в QBT_URL без пути и пароля.
    Если логин отличается от admin, добавьте QBT_USER.
-   Для https://lampa.mx добавьте LAMPA_ORIGIN=https://lampa.mx.
+   Для https://lampa.mx добавьте LAMPA_URL=https://lampa.mx.
    По умолчанию выбран http://lampa.mx.
 
    TORRSERVER_URL можно оставить пустым. Тогда плагин использует

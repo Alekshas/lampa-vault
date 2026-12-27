@@ -40,9 +40,10 @@ def preserve_history(path, required=True):
 def nginx_config():
     from settings import WEB_HOST, ORIGINS
     config=Path('nginx.conf').read_text()
+    gateway=os.getenv('NAS_GATEWAY','').strip()
     params=dict(NAS_HOST=WEB_HOST,
                 NAS_SUBNET=str(ipaddress.IPv4Network(os.environ['NAS_SUBNET'])),
-                NAS_GATEWAY=str(ipaddress.IPv4Address(os.environ['NAS_GATEWAY'])),
+                GATEWAY_RULE=f'allow {ipaddress.IPv4Address(gateway)};' if gateway else '',
                 CORS_MAP='\n    '.join('"%s" $http_origin;' % x for x in sorted(ORIGINS)))
     for k,v in params.items():
         config=config.replace('${'+k+'}',v)

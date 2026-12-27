@@ -38,9 +38,9 @@ def prepare_release(version, root=ROOT):
         if count!=1:
             raise SystemExit('Expected one Lampa Vault image in '+str(path))
     template=updates[root/'deploy/compose.yml']
-    origin='${LAMPA_ORIGIN:?Set LAMPA_ORIGIN}'
+    origin='${LAMPA_URL:?Set LAMPA_URL}'
     if template.count(origin)!=1:
-        raise SystemExit('Expected one required LAMPA_ORIGIN in deploy/compose.yml')
+        raise SystemExit('Expected one required LAMPA_URL in deploy/compose.yml')
     kit=root/'deploy/portainer'
     example=(kit/'portainer.env.example').read_text()
     if any(not re.fullmatch('[A-Z_]+=',line) for line in example.splitlines()):
@@ -50,7 +50,7 @@ def prepare_release(version, root=ROOT):
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         archive=Path(tmp)/target.name
         with ZipFile(archive,'w',ZIP_DEFLATED) as package:
-            package.writestr('lampa-vault.yml',template.replace(origin,'${LAMPA_ORIGIN:-http://lampa.mx}'))
+            package.writestr('lampa-vault.yml',template.replace(origin,'${LAMPA_URL:-http://lampa.mx}'))
             package.writestr('portainer.env.example',example)
             for name in ('START.txt','HELP.txt'):
                 package.write(kit/name,name)

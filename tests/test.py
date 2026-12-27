@@ -18,8 +18,8 @@ uri = 'magnet:?xt=urn:btih:'+h+'&dn=Movie&tr=udp://tracker.test:123&ws=http://ig
 def launch():
     args = ['docker','compose','--env-file',os.devnull,'-f','deploy/compose.yml','config','--format','json']
     env = dict(os.environ,NAS_IP='192.168.10.20',NAS_SUBNET='192.168.10.0/24',MEDIA_DIR='/media/lampa',
-               LAMPA_ORIGIN='http://client.test',QBT_PASSWORD='test-only: #123!',QBT_USER='')
-    for key in ('NAS_PORT','NAS_GATEWAY','QBT_NETWORK','NAS_PREVIEW','TORRSERVER_URL'):
+               LAMPA_URL='http://client.test',QBT_PASSWORD='test-only: #123!',QBT_USER='')
+    for key in ('NAS_PORT','NAS_GATEWAY','QBT_NETWORK','QBT_URL','LAMPA_SYNC','NAS_PREVIEW','TORRSERVER_URL'):
         env.pop(key,None)
     def config():
         return json.loads(subprocess.check_output(args,env=env))
@@ -29,8 +29,8 @@ def launch():
     auth=item['environment']
     assert auth['QBT_USER']=='admin' and b.web_password(auth['QBT_PASSWORD'])==env['QBT_PASSWORD']
     assert auth['NAS_HOST']=='192.168.10.20:9121'
-    assert auth['NAS_GATEWAY']==env['NAS_IP']
-    assert auth['EXTRA_ORIGINS']==env['LAMPA_ORIGIN']
+    assert auth['NAS_GATEWAY']=='' and auth['QBT_URL']=='http://qbittorrent:8080'
+    assert auth['LAMPA_URL']==env['LAMPA_URL']
     assert auth['TORRSERVER_URL']==''
     assert auth['PREVIEW']=='1'
     assert 'ZIDOO_HOST' not in auth and 'REQUIRE_HISTORY' not in auth
@@ -41,26 +41,27 @@ def launch():
     assert port['published']=='9121' and port['target']==9121
     mounts={v['target']:v for v in item['volumes']}
     assert mounts['/data/torrents/lampa']['read_only'] and mounts['/state']['source']=='history'
-    env.update(QBT_USER='another-user',QBT_NETWORK='arrstack',NAS_PORT='10009',NAS_PREVIEW='0',
+    env.update(QBT_USER='another-user',QBT_NETWORK='arrstack',QBT_URL='http://box:9122',LAMPA_SYNC='true',NAS_PORT='10009',NAS_PREVIEW='0',
                NAS_GATEWAY='172.30.0.1',TORRSERVER_URL='http://media.test:8090')
     alt=config()
     assert alt['networks']['downloads']['name']=='arrstack'
     full=alt['services']['lampa-vault']['environment']
     assert full['NAS_HOST']=='192.168.10.20:10009' and full['PREVIEW']=='0'
     assert full['NAS_GATEWAY']==env['NAS_GATEWAY']
-    assert full['QBT_USER']=='another-user'
+    assert full['QBT_USER']=='another-user' and full['QBT_URL']==env['QBT_URL']
+    assert full['LAMPA_SYNC']=='true' and auth['LAMPA_SYNC']=='false'
     assert full['TORRSERVER_URL']==env['TORRSERVER_URL']
-    for key in ('NAS_IP','NAS_SUBNET','MEDIA_DIR','LAMPA_ORIGIN','QBT_PASSWORD'):
+    for key in ('NAS_IP','NAS_SUBNET','MEDIA_DIR','LAMPA_URL','QBT_PASSWORD'):
         assert subprocess.run(args,env=dict(env,**{key:''}),capture_output=True).returncode!=0
     with tempfile.TemporaryDirectory() as work:
         with prepare_kit(Path(work),b.VERSION) as kit:
             args[args.index('-f')+1]=kit.extract('lampa-vault.yml',work)
         assert config()['services']['lampa-vault']==alt['services']['lampa-vault']
-        for key in ('QBT_USER','QBT_NETWORK','NAS_PORT','NAS_PREVIEW','NAS_GATEWAY','TORRSERVER_URL','LAMPA_ORIGIN'):
+        for key in ('QBT_USER','QBT_NETWORK','QBT_URL','LAMPA_SYNC','NAS_PORT','NAS_PREVIEW','NAS_GATEWAY','TORRSERVER_URL','LAMPA_URL'):
             del env[key]
         service=config()['services']['lampa-vault']
         assert service['image']==item['image'] and service.get('pull_policy','missing')=='missing'
-        assert service['environment']==dict(auth,EXTRA_ORIGINS='http://lampa.mx')
+        assert service['environment']==dict(auth,LAMPA_URL='http://lampa.mx')
         for key in ('NAS_IP','NAS_SUBNET','MEDIA_DIR','QBT_PASSWORD'):
             assert subprocess.run(args,env=dict(env,**{key:''}),capture_output=True).returncode!=0
     subprocess.run(['node','--check','plugin.js'],check=True)
@@ -120,7 +121,7 @@ class ReleaseTest(unittest.TestCase):
                 self.assertIn(build.IMAGE+':'+version,template)
                 self.assertIn(build.IMAGE+':'+version,(root/'tests/fixtures/lampac.yml').read_text())
                 self.assertEqual(kit.read('lampa-vault.yml').decode(),
-                                 template.replace('${LAMPA_ORIGIN:?Set LAMPA_ORIGIN}','${LAMPA_ORIGIN:-http://lampa.mx}'))
+                                 template.replace('${LAMPA_URL:?Set LAMPA_URL}','${LAMPA_URL:-http://lampa.mx}'))
             (root/'deploy/portainer/portainer.env.example').write_text('QBT_PASSWORD=example\n')
             self.assertRaises(SystemExit,build.prepare_release,version,root)
 
@@ -130,7 +131,7 @@ class ReleaseTest(unittest.TestCase):
             env.write_text("QBT_PASSWORD='\"demo#it\\'s'\n")
             args=['docker','compose','--env-file',str(env),'-f','deploy/compose.yml','config','--format','json']
             settings=dict(os.environ,NAS_IP='192.168.10.20',NAS_SUBNET='192.168.10.0/24',MEDIA_DIR='/media/lampa',
-                          LAMPA_ORIGIN='http://client.test')
+                          LAMPA_URL='http://client.test')
             settings.pop('QBT_PASSWORD',None)
             svc=json.loads(subprocess.check_output(args,env=settings))['services']['lampa-vault']
             self.assertEqual(b.web_password(svc['environment']['QBT_PASSWORD']),'"demo#it\'s')
@@ -227,6 +228,25 @@ class Test(unittest.TestCase):
                 for value in ('','0 ','true','yes','2','no'):
                     os.environ[name]=value
                     self.assertRaisesRegex(ValueError,name,settings.binary_setting,name,default)
+
+    def test_lampa_address_and_sync(self):
+        import runpy
+        origin='http://client.test'
+        def read(**options):
+            with patch.dict(os.environ, options,clear=True):
+                return runpy.run_path('settings.py')
+        self.assertEqual(read(LAMPA_URL=origin,PREVIEW='0')['SYNC_ORIGIN'],'')
+        self.assertEqual(read(LAMPA_URL=origin,LAMPA_SYNC='true')['SYNC_ORIGIN'],'')
+        current=read(LAMPA_URL=origin,LAMPA_SYNC='true',PREVIEW='0')
+        installed=read(EXTRA_ORIGINS=origin,LAMPA_SYNC_ORIGIN=origin,PREVIEW='0')
+        self.assertEqual(current['SYNC_ORIGIN'],origin)
+        for key in ('ORIGINS','SYNC_ORIGIN'):
+            self.assertEqual(current[key],installed[key])
+        for options in (dict(LAMPA_SYNC='true'),dict(LAMPA_URL='*'),dict(LAMPA_URL=origin,EXTRA_ORIGINS=origin),
+                        dict(LAMPA_URL=origin,LAMPA_SYNC='yes'),dict(LAMPA_URL=origin+'/path'),
+                        dict(LAMPA_URL=origin+',https://another.test')):
+            with self.assertRaises(ValueError):
+                read(**options)
 
     def test_history_revision_and_instance(self):
         self.zidoo_files()
@@ -1491,7 +1511,8 @@ class Test(unittest.TestCase):
         hdr.pop('X-Lampa-Vault')
         self.assertRaises(b.Issue,go)
         hdr['X-Lampa-NAS']='1'
-        self.assertEqual(go()['items'],[])
+        self.assertRaises(b.Issue,go)
+        hdr['X-Lampa-Vault']='1'
         hdr['Origin']='http://other'
         self.assertRaises(b.Issue,go)
 

@@ -17,12 +17,22 @@ def binary_setting(name, default):
 
 PREVIEW = binary_setting('PREVIEW','1')
 REQUIRE_HISTORY = binary_setting('REQUIRE_HISTORY','0')
-ORIGINS = {LAMPA_ORIGIN} | {s.strip() for s in os.getenv('EXTRA_ORIGINS','').split(',') if s.strip()}
+# Keep the two separate origins of installed beta.23 stacks on an image-only update.
+page = os.getenv('LAMPA_URL','').strip()
+legacy = os.getenv('EXTRA_ORIGINS','').strip()
+if page and (legacy or os.getenv('LAMPA_SYNC_ORIGIN')):
+    raise ValueError('Use LAMPA_URL with LAMPA_SYNC or the previous origin settings')
+ORIGINS = {LAMPA_ORIGIN, page} if page else {LAMPA_ORIGIN} | {s.strip() for s in legacy.split(',') if s.strip()}
 for allowed in ORIGINS:
     if (not re.fullmatch(r'https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?',allowed)
             or not urlsplit(allowed).hostname or urlsplit(allowed).port == 0):
-        raise ValueError('Invalid NAS_HOST or EXTRA_ORIGINS')
-SYNC_ORIGIN = '' if PREVIEW else os.getenv('LAMPA_SYNC_ORIGIN','').strip()
+        raise ValueError('Invalid NAS_HOST or Lampa origin')
+sync = os.getenv('LAMPA_SYNC','false').lower()
+if sync not in ('true','false','1','0') or (sync in ('1','true') and not page):
+    raise ValueError('LAMPA_SYNC must be true or false and requires LAMPA_URL when enabled')
+SYNC_ORIGIN = page if sync in ('1','true') else os.getenv('LAMPA_SYNC_ORIGIN','').strip()
+if PREVIEW:
+    SYNC_ORIGIN = ''
 if SYNC_ORIGIN and SYNC_ORIGIN not in ORIGINS:
     raise ValueError('LAMPA_SYNC_ORIGIN must be an allowed Lampa origin')
 
