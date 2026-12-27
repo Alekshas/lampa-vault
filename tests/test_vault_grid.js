@@ -52,6 +52,36 @@ assert.equal(vaultLabel(fresh,2).text,'8,0\u00a0КБ');
 assert.equal(list[0],movie);
 console.log('Library tabs, typed keys, filters, sorting, archived sources and transfer labels OK');
 
+let home;
+vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
+    var main={component:'main',activity:{}}, redraws=0, controller='items_line';
+    L={Activity:{active:function(){return main;},all:function(){return [main];},replace:function(){redraws++;}},
+        Controller:{enabled:function(){return {name:controller};}}};
+    idle.lastInput=0;
+    capture({homeTransfer, list:function(items){cache=items;return transferKeys(homeTransfers());},
+        show:function(){shownDownloads=transferKeys(homeTransfers());},
+        tick:function(name){controller=name;refreshHome();return redraws;}});
+`,true),{window:{},document:{},location:{},capture:v=>home=v});
+for(const state of ['downloading','forcedDL','metaDL','forcedMetaDL','allocating','error','missingFiles'])
+    assert.ok(home.homeTransfer({...partial,state}),state);
+for(const state of ['pausedDL','stoppedDL','queuedDL','stalledDL','checkingDL','moving','unknown'])
+    assert.ok(!home.homeTransfer({...partial,state}),state);
+assert.ok(home.homeTransfer({...active,ready:0}));
+assert.ok(home.homeTransfer({...active,selectionStuck:true}));
+assert.ok(!home.homeTransfer({...partial,pick:true}));
+const dl={...partial,key:movie.key};
+assert.equal(home.list([active,{...active,key:movie.key}]),'');
+home.show();
+assert.equal(home.list([active,dl,dl]),movie.key);
+assert.equal(home.tick('lv_drawer'),0);
+assert.equal(home.tick('items_line'),1);
+home.show();
+home.list([{...dl,progress:.9}]);
+assert.equal(home.tick('items_line'),1);
+home.list([{...active,key:movie.key}]);
+assert.equal(home.tick('items_line'),2);
+console.log('Home downloads appear for active transfers and errors only, without replacing dialogs');
+
 // Observe native playback only when an exact player hash proves ownership.
 let events;
 vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `

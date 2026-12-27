@@ -431,7 +431,7 @@ function refreshFeed(previous,groups){
     });
 }
 function paintNotice(node,key,kind){
-    if(kind!=='catalog' && kind!=='downloads')return;
+    if(kind!=='catalog')return;
     var card=node.closest('.card'), age=card.find('.card__age').first();
     var detail=card.find('.ln-air').first(), news=notices[key];
     if(!news){if(detail.length)detail.remove();return;}
@@ -447,7 +447,8 @@ function paint(node,rows){
             .css('background','rgba(12,13,16,.91)').toggle(true);
         return;
     }
-    var amount=kind==='downloads' || kind==='catalog' ? downloadedSize(rows).replace(/\./g,',') : '';
+    if(kind==='downloads')rows=rows.filter(homeTransfer);
+    var amount=kind==='catalog' ? downloadedSize(rows).replace(/\./g,',') : '';
     if(node.closest)paintNotice(node,node.attr('data-ln'),kind);
     var label=[shortStatus(rows),amount].filter(Boolean).join('\n');
     if(node.text()!==label)node.text(label);
@@ -468,7 +469,44 @@ function badge(node,key,kind){
 
     paint(tag,kind==='continue'?fileMatches(key):matches(key));
 }
+// A queued or paused download still belongs in the library. Don't surface
+// completed torrents on the home screen merely because they are seeding.
+function homeTransfer(t){
+    if(problem(t) || t.selectionStuck)return true;
+    if(t.pick)return false;
+    if(t.progress===1)return t.ready<t.total && !/^(checking|moving)/.test(t.state);
+    return /^(downloading|forcedDL|metaDL|forcedMetaDL|allocating)$/.test(t.state);
+}
+function homeTransfers(){
+    return groups().filter(function(g){
+        return g.key.indexOf('ln-')===0 && g.rows.some(homeTransfer);
+    });
+}
+var shownDownloads;
+function transferKeys(items){
+    return items.map(function(item){return item.key;}).sort().join(',');
+}
+function refreshHome(){
+    if(shownDownloads===undefined || !L.Activity || !L.Activity.all || !L.Activity.active)return;
+    var next=transferKeys(homeTransfers());
+    if(next===shownDownloads)return;
+    var active=L.Activity.active(), main=L.Activity.all().find(function(a){return a.component==='main';});
+    if(!main || !main.activity){shownDownloads=undefined;return;}
+    if(active!==main){
+        if(main.activity.refresh)main.activity.refresh();
+    }else{
+        // Never replace a dialog, overlay or player. Retry on the next list read.
+        if(document.hidden || idle.playing || vaultPanel || Date.now()-idle.lastInput<5000 || !L.Activity.replace ||
+            L.Controller.enabled().name!=='items_line')return;
+        // Only rebuild the home activity for a membership change, not each tick.
+        shownDownloads=undefined;
+        L.Activity.replace();
+        return;
+    }
+    shownDownloads=undefined;
+}
 function homeData(finish,watching){
+    if(!watching)shownDownloads=undefined;
     var sent=false;
     function send(row){if(!sent){sent=true;clearTimeout(timer);finish(row);}}
     var timer=setTimeout(function(){send();},4200);
@@ -477,7 +515,8 @@ function homeData(finish,watching){
         var items=[];
         var latest=watching?vaultEntries().filter(function(e){return e.watching && (e.rows.length || e.archives.length);}).map(function(e){
             return {key:e.key,rows:e.rows.concat(e.archives)};
-        }):groups();
+        }):homeTransfers();
+        if(!watching)shownDownloads=transferKeys(latest);
         latest.forEach(function(group){
             if(group.key.indexOf('ln-')!==0)return;
             var point=watching && continuation(group.rows);
@@ -486,9 +525,11 @@ function homeData(finish,watching){
         if(watching)items.sort(function(a,b){return b.rev-a.rev;});
         if(!items.length)return send();
         loadPage(items,1,function(page){
-            var cards=page.results.filter(function(d){return !d.lnLocal;});
+            var cards=page.results.filter(function(d){
+                return !d.lnLocal && (watching || matches(d.lnGroup).some(homeTransfer));
+            });
             if(!cards.length)return send();
-            send({title:watching?'Продолжить просмотр · NAS':'Загрузки на NAS',results:cards,total_pages:1,page:1,lnHome:true,
+            send({title:watching?'Продолжить просмотр':'Загрузки',results:cards,total_pages:1,page:1,lnHome:true,
                 params:{emit:{onAppend:function(item,d){if(item && item.render && d)badge(item.render(true),d.lnGroup,watching?'continue':'downloads');}}}});
         },function(){return sent;});
     },function(){send();});
@@ -497,9 +538,9 @@ var homeRegistered=false;
 function registerHome(){
     if(homeRegistered || !L.ContentRows || !L.ContentRows.add)return;
     homeRegistered=true;
-    L.ContentRows.add({name:legacyLibraryId,screen:'main',index:0,title:'Загрузки на NAS',
+    L.ContentRows.add({name:legacyLibraryId,screen:'main',index:0,title:'Загрузки',
         call:function(){return function(done){homeData(done,false);};}});
-    L.ContentRows.add({name:legacyLibraryId+'_continue',screen:'main',index:0,title:'Продолжить просмотр · NAS',
+    L.ContentRows.add({name:legacyLibraryId+'_continue',screen:'main',index:0,title:'Продолжить просмотр',
         call:function(){return function(done){homeData(done,true);};}});
 }
 function invalidate(skip){
@@ -964,6 +1005,7 @@ function updateLibrary(res){
         var node=jq(this), row=byHash[node.attr('data-hash')];
         if(row)node.text(statLine(row));
     });
+    refreshHome();
 }
 function library(where, key) {
     var current=beginOpening();
