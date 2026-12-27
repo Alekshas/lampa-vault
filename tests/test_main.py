@@ -98,7 +98,7 @@ assert 'example' not in js and all(origin in js for origin in b.ORIGINS)
 def check_history():
     with tempfile.TemporaryDirectory() as folder:
         path=Path(folder)/'history-v2.sqlite3'
-        snapshot=path.with_name('history-v2.before-beta.3.sqlite3')
+        snapshot=path.with_name('history-v2.before-schema-1.sqlite3')
         def reject():
             try:
                 preserve_history(path)
@@ -130,7 +130,7 @@ def check_history():
                 db.execute('UPDATE progress SET seconds=500')
             preserve_history(path)
             assert snapshot.read_bytes()==saved and b.history('demo')['7']['time']==500
-    print('PASS beta.2 history, manual edits, seasons, backup, restart and missing-volume guard')
+    print('PASS existing history, manual edits, seasons, backup, restart and missing-volume guard')
 
 
 if __name__=='__main__':

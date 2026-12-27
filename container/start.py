@@ -12,23 +12,28 @@ import tempfile
 import time
 from contextlib import closing
 
-def preserve_history(path):
-    """Only for the existing home volume. Never bootstrap from beta.1 or preview."""
-    snapshot=path.with_name('history-v2.before-beta.3.sqlite3')
-    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
-        if db.execute('PRAGMA quick_check').fetchall()!=[('ok',)]:
-            raise RuntimeError('Invalid Lampa Vault history')
-        # A fresh or mis-mounted DB must not silently replace the working one.
-        for table in ('progress','seasons','manual_changes','imports'):
-            db.execute('SELECT 1 FROM '+table+' LIMIT 1')
+def preserve_history(path, required=True):
+    """Keep one verified pre-migration snapshot per schema, even across restarts."""
+    from history import HISTORY_SCHEMA, validate_history
+    snapshot=path.with_name(f'{path.stem}.before-schema-{HISTORY_SCHEMA}{path.suffix}')
+    if not required and not path.exists() and not snapshot.exists():
+        return
+    def reader(file):
+        return closing(sqlite3.connect(file.resolve().as_uri()+'?mode=ro',uri=True))
+    with reader(path) as db:
+        db.execute('BEGIN')
+        validate_history(db)
         if snapshot.exists():
+            with reader(snapshot) as backup:
+                validate_history(backup)
             return
         with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
             target=Path(tmp)/snapshot.name
             with closing(sqlite3.connect(target)) as backup:
                 db.backup(backup)
-                if backup.execute('PRAGMA quick_check').fetchall()!=[('ok',)]:
-                    raise RuntimeError('Invalid Lampa Vault backup')
+                # The published file must stand alone even when the source uses WAL.
+                backup.execute('PRAGMA journal_mode=DELETE').fetchone()
+                validate_history(backup)
             os.link(target,snapshot)
         print('NAS history snapshot ready',flush=True)
 
@@ -63,8 +68,7 @@ def main():
     if '--check' in sys.argv:
         return 0
     from settings import DB, REQUIRE_HISTORY
-    if REQUIRE_HISTORY:
-        preserve_history(DB)
+    preserve_history(DB, REQUIRE_HISTORY)
     children=[]
     def stop(*_):
         raise SystemExit(0)

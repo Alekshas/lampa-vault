@@ -4,6 +4,22 @@ from contextlib import closing
 from errors import Conflict, check
 
 
+# Change only when the on-disk schema changes, independently of release tags.
+HISTORY_SCHEMA = 1
+
+
+def validate_history(db):
+    """Reject a damaged or unrelated volume before any CREATE TABLE runs."""
+    if db.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
+        raise RuntimeError('Invalid Lampa Vault history')
+    db.execute('SELECT rev,torrent,file,seconds,duration,percent FROM progress LIMIT 0')
+    db.execute('SELECT torrent,number FROM seasons LIMIT 0')
+    db.execute('SELECT torrent,file,rev FROM manual_changes LIMIT 0')
+    db.execute('SELECT id FROM imports LIMIT 0')
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='home_sync'").fetchone():
+        db.execute('SELECT rev,item,changed,payload FROM home_sync LIMIT 0')
+
+
 def init_history(path, sync_origin):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
@@ -14,7 +30,6 @@ def init_history(path, sync_origin):
             UNIQUE(torrent,file))""")
 
         # A manual edit invalidates all older sessions, even after later playback.
-        # Keep the beta.1 progress table intact for rollback.
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_changes'").fetchone():
             db.execute("""CREATE TABLE manual_changes(
                 torrent TEXT NOT NULL, file INTEGER NOT NULL, rev INTEGER NOT NULL,
