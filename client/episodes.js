@@ -263,8 +263,13 @@ function otherPoint(latest,others){
 }
 function fileCaption(f){
     var name=f.name.split('/').pop();
-    return (name.replace(/\.(mp4|mkv|avi|webm|m4v|ts|m2ts|mov|mpg|mpeg|wmv)$/i,'')
-        .replace(/^(\d+)\s+[-–]\s+/,'$1 — ') || name).slice(0,22);
+    var stem=name.replace(/\.(mp4|mkv|avi|webm|m4v|ts|m2ts|mov|mpg|mpeg|wmv)$/i,'');
+    // Display only. A long file number is never an episode or a queue key.
+    // Keep dates, resolutions and release strings as names.
+    var number=stem.match(/^(?:[a-zа-яё]+[ ._-])?([1-9]\d{3,5})$/i);
+    if(number && !/^(?:1080|1[89]\d\d|20\d\d|2160|3840|4096|4320|7680)$/.test(number[1]))
+        return 'Файл '+number[1];
+    return (stem.replace(/^(\d+)\s+[-–]\s+/,'$1 — ') || name).slice(0,22);
 }
 // Numbered episodes can continue across releases.
 function seriesPoint(rows,suggest){

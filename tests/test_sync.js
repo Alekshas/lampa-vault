@@ -139,7 +139,7 @@ async function main(){
         assert.ok(film.updated>0);
         const recent=rows.find(e=>e.key==='ln-movie-43');
         assert.ok(recent.lastWatched>0);
-        assert.equal(recent.watching,true);
+        assert.equal(recent.watching,false);
     }
     const fromCursor=device(source,structuredClone(b.mem));
     await fromCursor.drain();

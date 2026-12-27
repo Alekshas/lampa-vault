@@ -22,6 +22,9 @@ function vaultKnown(d){
 // Only associate a reported position after verifying this exact player item.
 // Never store a stream URL, headers, or the rest of the player payload.
 var recentOnline=null;
+function vaultEpisode(season,episode){
+    return season>=0 && season<=9999 && season%1===0 && episode>0 && episode<=9999 && episode%1===0;
+}
 function vaultOnlineStart(data){
     recentOnline=null;
     if(!data || !data.timeline || !data.timeline.hash || !vaultLocal() ||
@@ -29,7 +32,7 @@ function vaultOnlineStart(data){
     var active=L.Activity.active(), d=data.card || active && (active.movie||active.card);
     if(!vaultKnown(d))return;
     var key=movieKey(d), series=key.indexOf('ln-tv-')===0, season=Number(data.season), episode=Number(data.episode);
-    if(series && !(season>=0 && season<=9999 && season%1===0 && episode>0 && episode<=9999 && episode%1===0))return;
+    if(series && !vaultEpisode(season,episode))return;
     var prefix=series?[season,season>10?':':'',episode].join(''):'';
     var hash=String(data.timeline.hash);
     if(![d.original_title,d.original_name].some(function(title){
@@ -47,9 +50,11 @@ function vaultOnlinePoint(hash,road){
 }
 function vaultProfile(){
     var fav=vaultFavorites(), typed=Object.create(null), points=Object.create(null), ids=Object.create(null);
+    var movies=Object.create(null);
     var viewed=vaultLocal() && L.Storage && L.Storage.get && L.Storage.get('file_view','{}') || {};
     function accept(key,p){
         if(!p || p.profile>0 || !started(p))return;
+        if(key.indexOf('ln-tv-')===0 && (p.season==null || !vaultEpisode(p.season,p.episode)))return;
         if(!points[key] || (p.updated||0)>=(points[key].updated||0))points[key]=p;
     }
     Object.keys(viewed).forEach(function(h){
@@ -62,9 +67,17 @@ function vaultProfile(){
         ids[d.id]=k;
         var card=cardData(d,k);
         if(!card)return;
-        if(card.media_type==='movie' && d.original_title && L.Utils && L.Utils.hash)
-            accept(k,viewed[L.Utils.hash(d.original_title)]);
+        if(card.media_type==='movie' && d.original_title && L.Utils && L.Utils.hash){
+            var h=L.Utils.hash(d.original_title);
+            movies[h]=h in movies && movies[h]!==k?null:k;
+        }
         typed[k]={card:card,updated:0,added:0,lastWatched:0,rank:0};
+    });
+    // Older movie positions have only a title hash. Do not guess between
+    // remakes or override a position explicitly associated with another card.
+    Object.keys(movies).forEach(function(h){
+        var p=viewed[h];
+        if(movies[h] && p && !p.card)accept(movies[h],p);
     });
     ['like','wath','book','history','look','continued','viewed','scheduled','thrown'].forEach(function(type){
         (fav[type]||[]).forEach(function(id,i){
@@ -115,20 +128,24 @@ function vaultEntries(){
         e.later=!!(e.wath || e.scheduled);
         var isTv=key.indexOf('ln-tv-')===0, fromProfile=online && (!latest || online.updated>lastFile);
         var p=fromProfile?online:latest, complete=p && finished(p);
-        var pending=!!(point || notices[key] || e.look || e.continued);
+        var onlineResume=online && !finished(online) && (isTv || !complete);
+        // Only continuation() knows if a file or the next episode is playable.
+        // History, an air date and a saved position on a missing file do not.
+        e.autoWatching=!!((isTv || !complete) && (point || onlineResume));
+        e.watching=!!(!e.thrown && !e.viewed && (e.autoWatching || e.look || e.continued));
         // Finishing one episode is not proof of finishing a series.
-        e.watched=!!(e.viewed || (!isTv && complete));
-        e.watching=!!(!e.thrown && !e.viewed && (pending || (p && !complete) || (e.history && (isTv || !p))));
+        e.autoWatched=!!(!isTv && complete);
+        e.watched=!!(e.viewed || e.autoWatched);
         e.stream=!!(point && point.online || (!rows.length && archives.some(function(t){
             return (t.tracks||[]).some(canStream);
         })));
         e.progress=p;
         e.caption='';
-        if(point && !fromProfile)e.caption=point.label;
-        else if(p && !complete)e.caption=[p.season!=null?'С'+p.season:'',p.episode?'Серия '+p.episode:'',
-            p.time?clock(p.time):p.percent+'%'].filter(Boolean).join(' · ');
-        else if(!notices[key] && e.watching)e.caption='Смотрю';
-        else if(!rows.length && archives.length)e.caption=e.stream?'TorrServer':'Файлы удалены';
+        if(point && (!fromProfile || !onlineResume))e.caption=point.label;
+        else if(onlineResume)e.caption=[online.season!=null?'С'+online.season:'',online.episode?'Серия '+online.episode:'',
+            online.time?clock(online.time):online.percent+'%'].filter(Boolean).join(' · ');
+        else if(e.watching)e.caption=notices[key]?'':'Смотрю';
+        else if(!rows.length && archives.length)e.caption=e.stream?'Доступно онлайн':'Файлы удалены';
         return e;
     });
 }
@@ -149,26 +166,20 @@ function vaultSetDates(data){
     if(keys.length)vaultGridRefresh();
 }
 function vaultHint(bar,key,rows,state){
-    var news=notices[key], played=state.resume, text='', glyph='';
+    var news=notices[key], text='', glyph='';
     var parent=bar.closest('.full-start-new__right,.full-start__right');
     if(!parent.length)return;
     var line=parent.find('.lv-hint').first(), fav=vaultFavorites(), id=key.split('-')[2];
     if((fav.card||[]).some(function(d){return String(d.id)===id && movieKey(d)!==key;}))fav={};
     function has(type){return (fav[type]||[]).some(function(i){return String(i)===id;});}
-    if(played && played.online){
-        glyph=vaultIcons.stream;
-        text='Через TorrServer'+(!matches(key).length?' · Файлы удалены':'');
-    }else if(played && played.file){
-        glyph=diskIcon;
-        text='Другие файлы · '+counted(rows.length,'раздача','раздачи','раздач');
-    }else if(news){
+    if(news){
         glyph=vaultIcons.fresh;text=news.label+' · Сезон '+news.season;
-    }else if(has('like') || has('viewed') || has('wath')){
+    }else if(has('like') || has('viewed') || has('wath') || has('scheduled')){
         var watched=vaultDate(vaultDates['history:'+id]);
         glyph=has('like')?vaultIcons.heart:has('viewed')?vaultIcons.check:vaultIcons.later;
-        text=(has('like')?'Нравится':has('viewed')?'Уже смотрел':'Хочу посмотреть')+
+        text=(has('like')?'Нравится':has('viewed')?'Уже смотрел':'На потом')+
             (watched && !has('viewed')?' · Смотрел '+watched:'');
-    }else if(!matches(key).length && rows.length)text='Файлы удалены · Раздача сохранена';
+    }else if(!state.resume && !matches(key).length && rows.length)text='Файлы удалены';
     if(!text){line.remove();return;}
     if(!line.length)line=jq('<div class="lv-hint"></div>').insertAfter(bar);
     if(line.text()!==text)line.html(glyph).append(jq('<span></span>').text(text));

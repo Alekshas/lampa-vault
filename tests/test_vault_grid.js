@@ -82,6 +82,29 @@ home.list([{...active,key:movie.key}]);
 assert.equal(home.tick('items_line'),2);
 console.log('Home downloads appear for active transfers and errors only, without replacing dialogs');
 
+let profile;
+vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
+    capture({fileCaption, entry:function(marks,view,rows){
+        cache=rows||[];
+        L={Favorite:{full:function(){return Object.assign({card:[{id:7,title:'Film'}]},marks);}},
+            Storage:{get:function(k){return k==='file_view'?view:{};}}};
+        return vaultEntries()[0];
+    }});
+`,true),{window:{},location:{},capture:v=>profile=v});
+const road={card:'movie_7',time:127,percent:45,updated:10};
+assert.equal(profile.entry({history:[7]}).watching,false);
+assert.equal(profile.entry({look:[7]}).watching,true);
+assert.equal(profile.entry({continued:[7]}).watching,true);
+assert.equal(profile.entry({},[road]).watching,true);
+assert.equal(profile.entry({thrown:[7]},[road]).watching,false);
+assert.equal(profile.entry({viewed:[7]},[road]).watching,false);
+assert.equal(profile.entry({},[{...road,percent:100}]).watched,true);
+assert.equal(profile.entry({},[road],[{...dl,history:{0:{rev:1,time:295,percent:99}},lastWatched:20}]).watching,false);
+assert.equal(profile.fileCaption({name:'Диск/След.3589.mkv'}),'Файл 3589');
+assert.equal(profile.fileCaption({name:'2026.mp4'}),'2026');
+assert.equal(profile.fileCaption({name:'TV.1080.mkv'}),'TV.1080');
+console.log('Continue, explicit marks, finished movies, history and file numbers OK');
+
 // Observe native playback only when an exact player hash proves ownership.
 let events;
 vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
