@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       commit: ${{ steps.release.outputs.commit }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -47,6 +48,11 @@ jobs:
           fi
           git switch --detach "$commit"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          # Only explicitly requested preview releases get a public ZIP.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$RELEASE_TAG" == *-* ]] &&
+             git tag --list --format='%(contents)' "$RELEASE_TAG" | grep -Fxq 'Portainer-PreRelease: yes'; then
+            echo 'prerelease=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Run the local suite on the release commit
         run: python3 -B build.py --local --tag "$RELEASE_TAG"
 
@@ -88,3 +94,29 @@ jobs:
       - name: Sign out of GHCR
         if: always()
         run: docker logout ghcr.io
+
+  prerelease:
+    needs: [verify, publish]
+    if: needs.verify.outputs.prerelease == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - name: Package the public Portainer files from the tested commit
+        run: |
+          python3 -B build.py --prepare-release --tag "$RELEASE_TAG"
+          git diff --exit-code -- deploy/compose.yml tests/fixtures/lampac.yml
+          awk '/^## / { if (found) exit; found = index($0, "## [" version "]") == 1; next }
+               found { print }' version="${RELEASE_TAG#v}" CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Publish the pre-release without changing Latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$RELEASE_TAG" "release/lampa-vault-portainer-${RELEASE_TAG#v}.zip" \
+            --verify-tag --prerelease --latest=false --title "Lampa Vault ${RELEASE_TAG#v}" --notes-file notes.md
