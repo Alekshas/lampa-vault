@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 from textwrap import indent
 
-PARTS = ('main', 'library', 'calendar', 'episodes', 'playback', 'files', 'downloads', 'sync')
+PARTS = ('main', 'library', 'calendar', 'episodes', 'playback', 'files', 'downloads', 'sync',
+         'vault', 'vault-menu', 'vault-grid')
 STYLE = "/*VAULT_CSS*/''"
 
 
@@ -12,7 +13,8 @@ def assemble(directory):
     body = '\n'.join(scripts)
     if body.count(STYLE) != 1 or body.count('/*NAS_V2_CONFIG*/null') != 1:
         raise ValueError('Expected one style slot and one server configuration slot')
-    styles = (directory / 'styles.css').read_text(encoding='utf-8')
+    styles = '\n'.join((directory / name).read_text(encoding='utf-8') for name in
+                       ('styles.css', 'vault-menu.css', 'vault-grid.css'))
     body = body.replace(STYLE, json.dumps(styles, ensure_ascii=False))
     return ("(function () {\n    'use strict';\n" + indent(body, '    ') +
             '    boot();\n})();\n')

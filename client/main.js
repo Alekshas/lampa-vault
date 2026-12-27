@@ -55,6 +55,7 @@ function setup(){
     if(L.Player && L.Player.listener && L.Player.listener.follow){
         // Only the internal player emits start. ViMu may report points after return.
         L.Player.listener.follow('start',function(data){
+            vaultOnlineStart(data);
             idle.playing=true;
             activeAgain();
             if(activePlay && activePlay.resume){
@@ -82,8 +83,8 @@ function setup(){
     try{resumeAccent(Number(L.Storage.get('ln2_palette','0')));}catch(e){resumeAccent(0);}
     registerHome();
     if(L.Component){
-        L.Component.add(legacyLibraryId,catalog);
-        L.Component.add(libraryId,catalog);
+        L.Component.add(legacyLibraryId,vaultCatalog);
+        L.Component.add(libraryId,vaultCatalog);
     }
     var menu=openGrid;
     if(L.Component)jq('<style>'+/*VAULT_CSS*/''.replace('__DISK_ICON__',encodeURIComponent(diskIcon.replace('<svg ','<svg xmlns="http://www.w3.org/2000/svg" ')))+'</style>').appendTo('head');
@@ -101,8 +102,8 @@ function setup(){
             {title:'Выбрать серии',onSelect:function(){add({Link:url},null,true,grid?'content':'menu');}}
         ],cancel);
     });
-    if(L.Menu && L.Menu.addButton) L.Menu.addButton(icon,'Скачанные',menu);
-    else jq('.menu .menu__list').eq(0).append(jq('<li class="menu__item selector"><div class="menu__ico">'+icon+'</div><div class="menu__text">Скачанные</div></li>').on('hover:enter',menu));
+    if(L.Menu && L.Menu.addButton) L.Menu.addButton(icon,'Моя библиотека',menu);
+    else jq('.menu .menu__list').eq(0).append(jq('<li class="menu__item selector"><div class="menu__ico">'+icon+'</div><div class="menu__text">Моя библиотека</div></li>').on('hover:enter',menu));
     if(!preview)L.Listener.follow('torrent',function(e){
         if(e.type==='render' && e.element && e.item && e.item.find){
             var badge=e.item.find('.torrent-item__tracker');
@@ -125,7 +126,7 @@ function setup(){
         var key=movieKey(e.data.movie), root=e.body ? jq(e.body) : e.object && e.object.activity && typeof e.object.activity.render==='function' ? jq(e.object.activity.render()) : jq('body');
         var bar=root.find('.full-start-new__buttons,.full-start__buttons').first();
         if(!bar.length || !key || bar.hasClass('ln-actions'))return;
-        if(matches(key).length)remember(e.data.movie,key,e.data.episodes);
+        if(fileMatches(key).length)remember(e.data.movie,key,e.data.episodes);
         var start=e.link && e.link.items && e.link.items[0];
         if(start)bar.data('lnStart',start);
         if(window.MutationObserver){
@@ -138,6 +139,8 @@ function setup(){
     });
     // Lampa dispatches a non-bubbling 'visible' event to cards in both rows and grids.
     document.addEventListener('visible',function(e){feedMark(e.target);},true);
+    if(!preview)document.addEventListener('hover:long',vaultHold,true);
+    L.Listener.follow('state:changed',vaultStateChange);
     var sync=homeSync();
     function input(){
         if(document.hidden)return;

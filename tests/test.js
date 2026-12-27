@@ -1507,7 +1507,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     const group=api.seasonGroups([one])[0], queue=api.seasonQueue(group,group.items[5].best,'Demo');
     assert.equal(queue.items.length,24);
     assert.equal(queue.selected.url,origin+one.files[5].url);
-    assert.deepEqual(Object.keys(menus),['Скачанные']);
+    assert.deepEqual(Object.keys(menus),['Моя библиотека']);
     assert.equal(prefs.ln2_device_zidoo_smb,undefined);
     assert.equal(prefs.ln_device_zidoo_smb,'1');
     const url=origin+'/lampa-vault.js', oldUrl=origin+'/lampa-nas.js';

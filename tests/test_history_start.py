@@ -53,6 +53,33 @@ class HistoryStartup(unittest.TestCase):
             preserve_history(self.path, required=False)
         self.assertFalse(self.path.exists())
 
+    def test_alpha_one_upgrade_does_not_rewrite_old_history(self):
+        import archives
+        history.init_history(self.path, 'http://lampa.test')
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('DROP TABLE watch_dates')
+            db.execute("INSERT INTO progress VALUES(22,'sample',8,728,1440,51)")
+            db.execute("INSERT INTO manual_changes VALUES('sample',8,12)")
+            db.execute("INSERT INTO seasons VALUES('sample',2)")
+            db.execute("INSERT INTO home_sync VALUES(4,'like:7',1400,NULL)")
+            db.execute("INSERT INTO imports VALUES(2)")
+        legacy = self.path.with_name('history-v2.before-schema-1.sqlite3')
+        legacy.write_bytes(self.path.read_bytes())
+        preserve_history(self.path)
+        history.init_history(self.path, 'http://lampa.test')
+        archives.init(self.path)
+        preserve_history(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            for backup in (legacy, self.snapshot):
+                with closing(sqlite3.connect(backup)) as saved:
+                    for table in ('progress', 'seasons', 'manual_changes', 'imports', 'home_sync'):
+                        query = 'SELECT * FROM ' + table
+                        self.assertEqual(db.execute(query).fetchall(), saved.execute(query).fetchall())
+                    self.assertFalse(saved.execute("SELECT 1 FROM sqlite_master WHERE name='watch_dates'").fetchall())
+        row = history.library_metadata(self.path, ['sample'])['sample']
+        self.assertEqual(row['history']['8']['time'], 728)
+        self.assertNotIn('lastWatched', row)
+
     def test_publication_failure_leaves_source_and_no_partial_snapshot(self):
         history.init_history(self.path, '')
         before = self.path.read_bytes()

@@ -1,0 +1,27 @@
+.lv-shade{position:fixed;inset:0;top:0;left:0;right:0;bottom:0;background:linear-gradient(90deg,rgba(3,6,10,.4),rgba(4,7,11,.77));z-index:11000;display:flex;justify-content:flex-end;color:#fafbfc}
+.lv-drawer{width:29em;max-width:100%;height:100%;display:flex;align-items:center;background:linear-gradient(165deg,#262d36,#1a1e25);box-shadow:-1em 0 3em #0005}
+.lv-options{padding:1.55em 1.9em;width:100%;overflow:auto;max-height:100%;scrollbar-width:none}
+.lv-options::-webkit-scrollbar{display:none}
+.lv-drawer-title{font-size:1.96em;font-weight:600;line-height:1.17;letter-spacing:-.02em;margin:0 .4em .25em;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.lv-sub,.lv-section{font-size:1.15em;color:#c3c9d3;line-height:1.3;margin:.35em .72em 1.32em;overflow-wrap:anywhere}
+.lv-section{margin:1em .82em .43em;color:#b1bfce;font-size:1.07em}
+.lv-option{min-height:2.84em;font-size:1.28em;display:flex;align-items:center;padding:.5em .7em;line-height:1.25;border-radius:.6em}
+.lv-name{overflow-wrap:anywhere;min-width:0}
+.lv-option svg,.lv-hint svg{width:1.08em;height:1.08em;display:block;flex:none}
+.lv-ico,.lv-note,.lv-tick{display:flex;align-items:center;flex:none}
+.lv-ico{margin-right:.67em}
+.lv-note,.lv-tick{font-size:.87em;color:#c0c6d0;margin-left:auto;padding-left:.6em;max-width:50%;overflow:hidden;white-space:nowrap;display:block;text-overflow:ellipsis}
+.lv-tick{color:#b4d7ff;font-size:1em}
+.lv-option.lv-active,.lv-option.focus{color:#181d25;background:white;font-weight:600}
+.lv-option.lv-active .lv-note,.lv-option.focus .lv-note,.lv-active .lv-tick{color:#414c5b;font-weight:400}
+.lv-rule{position:relative;margin-top:1.3em}
+.lv-rule:before{content:'';position:absolute;top:-.65em;left:.7em;right:.7em;height:1px;background:#ffffff25}
+.lv-option.lv-danger:not(.lv-active),.lv-danger:not(.lv-active) .lv-note{color:#ff9899}
+.lv-dense .lv-option{min-height:2.39em}
+.lv-dense .lv-drawer-title{font-size:1.8em}
+.lv-hint{display:flex;align-items:center;font-size:1.15em;line-height:1.38;color:#f4f4f6;margin:.7em 0 1em}
+.lv-hint>span{margin-left:.5em}
+.lv-hint.lv-fresh{color:#99f5c5}
+.lv-hint .lv-dot{width:.42em;height:.42em;background:currentColor;border-radius:50%}
+.lv-hint .lv-heart{color:#ff9097}
+@media(max-aspect-ratio:1/1){.lv-options{padding:1.15em}.lv-drawer{width:100%}.lv-option{font-size:1.07em}.lv-drawer-title{font-size:1.35em}}

@@ -23,3 +23,8 @@
 !client/downloads.js
 !client/sync.js
 !client/styles.css
+!client/vault.js
+!client/vault-menu.js
+!client/vault-grid.js
+!client/vault-menu.css
+!client/vault-grid.css

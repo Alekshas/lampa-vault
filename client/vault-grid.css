@@ -1,0 +1,30 @@
+/* Native Lampa card widths, scrolling and type scale. Keep the tabs above the scroll viewport. */
+.lv-grid .lv-tabs{display:flex;align-items:center;position:relative;padding:1.55em 1.5em .35em;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+.lv-grid .lv-tabs::-webkit-scrollbar{display:none}
+.lv-grid .lv-tabs .selector{position:relative;cursor:pointer;flex:none;line-height:1.2;color:rgba(255,255,255,.72);padding:.26em 0 .58em}
+.lv-grid .lv-tab{font-size:1.32em;margin-right:1.18em}
+.lv-grid .lv-tab[aria-selected="true"]{font-weight:600;color:white}
+.lv-grid .lv-tab[aria-selected="true"]:after{content:"";position:absolute;left:0;right:0;bottom:0;height:.13em;background:currentColor;border-radius:.2em}
+.lv-grid .lv-tabs .lv-filter{font-size:1.09em;margin-left:auto;display:flex;align-items:center;color:#e4e9ef}
+.lv-grid .lv-filter svg{width:1.18em;height:1.18em;margin-right:.56em}
+.lv-grid .lv-tabs .focus{background:white;color:#121820;box-shadow:0 0 0 .32em white;border-radius:.28em}
+.lv-grid .lv-empty{margin:8vh auto;text-align:center;font-size:1.2em;color:#d4dce6;width:100%}
+.lv-grid .mapping--grid>.card{padding-bottom:1.65em}
+.lv-grid .card .card__title{font-weight:600;letter-spacing:-.016em}
+.lv-grid .card .lv-caption{display:flex;align-items:center;min-height:1.23em;color:#e3e5e9;font-size:1.025em;font-weight:400;line-height:1.23;letter-spacing:-.012em;margin-top:.51em}
+.lv-grid .lv-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lv-grid .lv-mark{display:flex;align-items:center;flex:none;margin-right:.4em}
+.lv-grid .lv-mark svg{width:1.07em;height:1.07em}
+.lv-grid .lv-mark.lv-disk{color:#d8eee4}
+.lv-grid .lv-mark.lv-stream{color:#c6d6ff}
+.lv-grid .lv-mark.lv-heart{color:#ff9097}
+.lv-grid .lv-mark.lv-fresh{width:.42em;height:.42em;background:#7decb4;border-radius:50%}
+.lv-grid .card .lv-caption.lv-news{color:#99f5c5;font-weight:600}
+.lv-grid .lv-loading{position:absolute;height:.26em;bottom:0;left:0;border-radius:.14em;background:#a6d9fc}
+.head__title .lv-space{display:inline-block;margin-left:1.12em;color:#eceff2;font-size:.73em;font-weight:400}
+.head__title .lv-space.ln-deficit{color:#ffcb8f}
+@media(max-width:767px){
+ .lv-grid .lv-tabs{padding-top:.75em}
+ .lv-grid .lv-tab{font-size:1.1em}
+ .head__title .lv-space{font-size:.68em;margin-left:.7em}
+}

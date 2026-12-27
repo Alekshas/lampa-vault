@@ -43,7 +43,7 @@ function device(source,mem=empty(),opts={}){
     }
     const document={hidden:false,addEventListener(k,f){(dom[k]??=[]).push(f)},
         createElement(){return {lastElementChild:{},setAttribute(k,v){this[k]=v}}}};
-    vm.runInNewContext(instrument(source,'expose({feedCount,episodeCount,updateLibrary});'),{
+    vm.runInNewContext(instrument(source,'expose({feedCount,episodeCount,updateLibrary,vaultEntries,vaultOnlineStart,vaultOnlinePoint});'),{
         window:{Lampa:L,appready:true,jQuery:()=>({each(){}})},location:new URL(client),document,
         setInterval(fn){tick=fn},setTimeout(fn){timers.push(fn);return 1},XMLHttpRequest:Wire,expose(x){api=x}
     });
@@ -131,6 +131,21 @@ async function main(){
         assert.deepEqual(d.mem.favorite.book,[12]);
         assert.deepEqual(d.mem.favorite.like,[12]);
     }
+    for(const d of [a,b]){
+        const rows=d.api.vaultEntries();
+        const film=rows.find(e=>e.key==='ln-movie-12');
+        assert.equal(film.liked,true);
+        assert.equal(film.watching,false);
+        assert.ok(film.updated>0);
+        const recent=rows.find(e=>e.key==='ln-movie-43');
+        assert.ok(recent.lastWatched>0);
+        assert.equal(recent.watching,true);
+    }
+    const fromCursor=device(source,structuredClone(b.mem));
+    await fromCursor.drain();
+    assert.ok(fromCursor.api.vaultEntries().find(e=>e.key==='ln-movie-43').lastWatched>0);
+    assert.equal(cloud.api.vaultEntries().length,0);
+    console.log('PASS profile dates on existing cursor, bookmarks, local history and cloud boundary');
     a.hold=true;a.watch(7,250);await a.drain();
     await later();
     a.watch(7,400);a.release();await a.drain();await b.poll();

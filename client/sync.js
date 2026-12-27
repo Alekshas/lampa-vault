@@ -6,6 +6,7 @@ function homeSync(){
     var lists=['history','like','book','wath'], marks=['look','viewed','scheduled','continued','thrown'];
     var slot='ln2_home_'+origin, state=L.Storage.get(slot,'{}')||{};
     var busy=false, merging=false, timer, seeds=null, warned=false, cloud=false, redraw=false;
+    var datesLoaded=false;
     var out=state.out || {}, cursor=state.cursor || 0, offset=state.offset || 0;
     function local(){
         var enabled=!(L.Account && L.Account.Permit && L.Account.Permit.sync) && L.Timeline.filename()==='file_view';
@@ -156,17 +157,18 @@ function homeSync(){
         var seed=!!(seeds && seeds.length), sent=Object.create(null);
         var batch=seed?seeds.slice(0,64):Object.keys(out).slice(0,64).map(function(k){return sent[k]=out[k];});
         busy=true;
-        call('sync',{since:cursor,changes:batch,seed:seed},function(res){
+        call('sync',{since:cursor,changes:batch,seed:seed,dates:!datesLoaded},function(res){
             busy=false;
             if(!local())return;
             if(res.reset){
-                cursor=0;state.imported=false;seeds=null;
+                cursor=0;state.imported=false;datesLoaded=false;vaultDates=Object.create(null);seeds=null;
                 persist();schedule(50);return;
             }
             offset=res.now-Date.now();
             if(seed){
                 seeds.splice(0,batch.length);
             }else{
+                vaultSetDates(res.dates);datesLoaded=true;
                 merging=true;
                 try{merge(res.items,sent);}
                 catch(e){failed();return;}
@@ -185,7 +187,7 @@ function homeSync(){
     L.Listener.follow('state:changed',function(e){
         if(merging || applying || e.reason!=='update' || !local())return;
         var item;
-        if(e.target==='timeline' && e.data)item=timeline(e.data.hash,e.data.road,stamp());
+        if(e.target==='timeline' && e.data)item=timeline(e.data.hash,vaultOnlinePoint(e.data.hash,e.data.road),stamp());
         if(e.target==='favorite')item=favorite(e.type,e.card,e.method==='remove',stamp());
         if(!item)return;
         // Rewatching A after B in one batch must leave A first in History.

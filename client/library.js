@@ -30,6 +30,7 @@ function libraryHeading(res){
 }
 function libraryTitle(res){return libraryHeading(res).text;}
 function updateHeading(){
+    if(vaultGridHeading())return;
     var active=L.Activity && L.Activity.active && L.Activity.active(), h=lastHeading;
     if(!h || !isLibrary(active))return;
     active.title=h.text;
@@ -235,7 +236,7 @@ function prunePosters(){
         var cutoff=Date.now()-posterAge;
         L.Storage.keys().forEach(function(slot){
             var match=/^ln2_grid_[a-zA-Z0-9_-]+_(ln-(?:tv|movie)-[0-9]+)$/.exec(slot);
-            if(!match || byGroup[match[1]])return;
+            if(!match || byGroup[match[1]] || byArchive[match[1]])return;
             var memo=L.Storage.get(slot,'{}');
             if(memo && memo.time<cutoff)L.Storage.erase(slot);
         });
@@ -377,6 +378,7 @@ function counted(n,one,few,many){
 }
 function episodeCount(n){return counted(n,'серия','серии','серий');}
 function feedMark(card){
+    if(card.lvPoster)return;
     var d=card.card_data;
     if(!d || !card.classList || !card.classList.contains('card'))return;
     var mark=card.querySelector('.ln-disk');
@@ -464,7 +466,7 @@ function badge(node,key,kind){
     tag.attr('data-ln-row',kind).attr('data-ln',key);
     if(box.find('.ln-disk').length)box.find('.ln-disk').remove();
 
-    paint(tag,matches(key));
+    paint(tag,kind==='continue'?fileMatches(key):matches(key));
 }
 function homeData(finish,watching){
     var sent=false;
@@ -473,7 +475,10 @@ function homeData(finish,watching){
     refresh(function(){
         if(sent)return;
         var items=[];
-        groups().forEach(function(group){
+        var latest=watching?vaultEntries().filter(function(e){return e.watching && (e.rows.length || e.archives.length);}).map(function(e){
+            return {key:e.key,rows:e.rows.concat(e.archives)};
+        }):groups();
+        latest.forEach(function(group){
             if(group.key.indexOf('ln-')!==0)return;
             var point=watching && continuation(group.rows);
             if(!watching || point)items.push({key:group.key,rows:group.rows,rev:point && point.rev});
@@ -613,7 +618,8 @@ function removeCard(node,d,context){
             return failed('Обновите список загрузок');
         var total=counted(res.tasks.length,'раздача','раздачи','раздач')+
             ' · '+counted(res.fileCount,'файл','файла','файлов')+' · Загружено ≈ '+volume(res.size);
-        box.el.find('small').text(total+' · Удаление необратимо');
+        box.el.find('small').text(total+' · Удаление необратимо'+
+            (key.indexOf('ln-')===0?'. История и список файлов сохранятся.':''));
         token=res.token;
         box.buttons.eq(1).attr('aria-disabled','false');
     },failed);
@@ -698,9 +704,15 @@ function openGrid(){
     var where=L.Controller.enabled().name, current=beginOpening();
     refresh(function(res){
         if(!current())return;
-        if(!cache.length || !L.Component || (!L.Maker && !L.InteractionCategory))return library(where);
-        L.Activity.push({url:'',component:libraryId,page:1,title:libraryTitle(res),source:source()});
-    },function(msg){if(current()){back(where);note(msg);}});
+        if(!L.Component || (!L.Maker && !L.InteractionCategory))return library(where);
+        L.Activity.push({url:'',component:libraryId,page:1,title:'Моя библиотека',source:source()});
+    },function(msg){
+        if(!current())return;
+        if(L.Component && L.Maker && vaultEntries().length)
+            L.Activity.push({url:'',component:libraryId,page:1,title:'Моя библиотека',source:source()});
+        else back(where);
+        note(msg);
+    });
 }
 function torrentLabel(t){
     if(!t.files || !t.key || t.key.indexOf('ln-tv-')!==0)return t.name;
@@ -734,9 +746,9 @@ function openFiles(key,where,fromDisk){
     var current=beginOpening();
     refresh(function(){
         if(!current())return;
-        var rows=matches(key);
+        var rows=fileMatches(key);
         if(!rows.length){back(where);note('Загрузка больше не найдена');return;}
-        if(fromDisk || key.indexOf('ln-tv-')===0)return openSeasons(key,where);
+        if(fromDisk || rows.some(function(t){return t.archived;}) || key.indexOf('ln-tv-')===0)return openSeasons(key,where);
         if(rows.length===1)return enterTask(rows[0],where,key);
         library(where,key);
     },function(msg){if(current()){back(where);note(msg);}});
@@ -754,7 +766,7 @@ function cardActions(key,rows){
         state.hint=resume.date?airLabel(resume.date):'Сезон '+resume.season;
         return state;
     }
-    if(!preview && key.indexOf('ln-movie-')===0 && rows.length===1 && t.total===1 &&
+    if(!preview && !t.archived && key.indexOf('ln-movie-')===0 && rows.length===1 && t.total===1 &&
         !t.moreVideos && !problem(t) && (t.ready===1 || t.progress<1)){
         state={film:t.hash,waiting:!t.ready};
         if(state.waiting)state.title=shortStatus(rows);
@@ -766,8 +778,8 @@ function cardActions(key,rows){
         state.hint=displayPosition(resume.label);
         if(resume.file && resume.time)state.hint=resume.file+' · '+clock(resume.time);
         if(resume.online){
-            var source=resume.number?'Серия '+resume.number:resume.file;
-            state.hint=(resume.time?clock(resume.time):source)+' · TorrServer';
+            var source=resume.number?'Серия '+resume.number:resume.file||'Фильм';
+            state.hint=t.archived && resume.label?resume.label:(resume.time?clock(resume.time):source)+' · TorrServer';
         }
     }
     return state;
@@ -795,7 +807,8 @@ var actionIcons={
     date:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg>'
 };
 function updateButton(node){
-    var bar=jq(node), key=bar.attr('data-ln'), rows=matches(key), state=cardActions(key,rows);
+    var bar=jq(node), key=bar.attr('data-ln'), rows=fileMatches(key), state=cardActions(key,rows);
+    if(bar.closest && bar[0] && bar[0].nodeType===1)vaultHint(bar,key,rows,state);
     var start=bar.data('lnStart'), disk=bar.children('.ln-all'), btn=bar.children('.ln-resume');
     var trash=bar.children('.ln-trash'), changed=!!disk.length!==!!state.disk ||
         !!btn.length!==!!state.title || !!trash.length!==!!state.film;
@@ -813,7 +826,7 @@ function updateButton(node){
     }
     function openDisk(){openFiles(key,L.Controller.enabled().name,true);}
     function launch(restart){
-        var current=cardActions(key,matches(key)), target=current.resume, where=L.Controller.enabled().name;
+        var current=cardActions(key,fileMatches(key)), target=current.resume, where=L.Controller.enabled().name;
         if(current.waiting)return note(current.title);
         if(current.film)return details(current.film,where,key,false,true,undefined,restart);
         if(current.next){
@@ -822,7 +835,7 @@ function updateButton(node){
             return openSeasons(key,where,null,null,false,null,false,current.next);
         }
         if(!target)return openDisk();
-        if(key.indexOf('ln-tv-')===0)return openSeasons(key,where,target,null,false,null,restart);
+        if(key.indexOf('ln-tv-')===0 || target.online)return openSeasons(key,where,target,null,false,null,restart);
         details(target.hash,where,key,false,false,target.id,restart);
     }
     if(state.disk){
@@ -922,6 +935,13 @@ function refresh(done, fail) {
 function updateLibrary(res){
     var previous=idle.ticks && indexed===cache && readyByCard, groups=byGroup;
     cache=downloads(res.items);
+    archiveRows=res.archives||[];
+    byArchive=Object.create(null);
+    archiveRows.forEach(function(t){
+        var key=groupKey(t);
+        (byArchive[key] || (byArchive[key]=[])).push(t);
+        t.watch=summary(t,true);
+    });
     indexLibrary();
     lastHeading=libraryHeading(res);
     readBudget(res);
@@ -933,10 +953,11 @@ function updateLibrary(res){
     });
     if(showPickerSpace)showPickerSpace(res);
     updateCalendars();
+    vaultGridRefresh();
     refreshFeed(previous,groups);
     jq('.ln-badge').each(function(){
         var node=jq(this);
-        paint(node,matches(node.attr('data-ln')));
+        paint(node,node.attr('data-ln-row')==='continue'?fileMatches(node.attr('data-ln')):matches(node.attr('data-ln')));
     });
     jq('.ln-actions').each(function(){updateButton(this);});
     jq('.ln-status').each(function(){

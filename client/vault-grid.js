@@ -1,0 +1,318 @@
+// The catalogue owns its filter state. A nested card or an old network callback
+// must never redraw a different activity or steal the controller from a dialog.
+var vaultGridOwner=null;
+var vaultTabs=['Все','Смотрю','Скачанные','Хочу посмотреть','Просмотрено','Нравится'];
+var vaultTypes=['Все','Фильмы','Сериалы'];
+var vaultOrders=['По активности','Недавно добавленные','Недавно смотрел','Давно смотрел',
+    'По названию','По году выхода','По рейтингу TMDB','По размеру'];
+function vaultGridHeading(){
+    return vaultGridOwner && vaultGridOwner.heading();
+}
+function vaultGridRefresh(){
+    if(vaultGridOwner)vaultGridOwner.queue();
+}
+function vaultAmount(rows){
+    return rows.reduce(function(bytes,t){
+        var done=typeof t.left==='number'?t.size-t.left:t.size*t.progress;
+        return bytes+Math.max(0,done||0);
+    },0);
+}
+function vaultYear(d){
+    return parseInt(String(d.release_date||d.first_air_date||'').slice(0,4),10)||0;
+}
+function vaultList(entries,tab,type,order){
+    function title(e){
+        var d=e.card||{};
+        return d.title||d.name||(e.rows[0]||e.archives[0]||{}).name||e.key;
+    }
+    function rank(e){
+        var card=e.card||{};
+        switch(order){
+        case 1:return e.added;
+        case 2:return e.orderWatched || e.lastWatched;
+        case 3:return -(e.orderWatched || e.lastWatched || Infinity);
+        case 5:return vaultYear(card);
+        case 6:return Number(card.vote_average);
+        case 7:return vaultAmount(e.rows);
+        default:return e.updated;
+        }
+    }
+    return entries.filter(function(e){
+        if(type && e.key.indexOf(type===1?'ln-movie-':'ln-tv-')!==0)return false;
+        return [true,e.watching,e.rows.length,e.later,e.watched,e.liked][tab];
+    }).sort(function(a,b){
+        return (order!==4 && ((rank(b)||0)-(rank(a)||0))) ||
+            title(a).localeCompare(title(b),'ru',{numeric:true,sensitivity:'base'}) ||
+            a.key.localeCompare(b.key);
+    });
+}
+function vaultDate(stamp){
+    if(!stamp)return '';
+    var d=new Date(stamp);
+    if(!isFinite(+d))return '';
+    var months='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
+    return d.getDate()+' '+months[d.getMonth()]+' '+d.getFullYear();
+}
+function vaultLabel(e,tab){
+    var rows=e.rows, news=notices[e.key], status=shortStatus(rows);
+    var mark=e.stream?'stream':rows.length?'disk':'', text='', tone='', amount, total, pctDone;
+    if(tab===2){
+        mark='';
+        amount=vaultAmount(rows);
+        total=rows.reduce(function(n,t){return n+(t.size||0);},0);
+        if(status.indexOf('Загрузка')===0 && total){
+            mark='download';
+            pctDone=Math.floor(100*amount/total);
+            text=pctDone+'%';
+        }else text=status;
+        if(!status || mark)text=[text,total?volume(amount):''].filter(Boolean).join(' · ');
+    }else if(tab===3){
+        text=vaultYear(e.card||{})||'';
+    }else if(tab===4 || tab===5){
+        text=vaultDate(e.lastWatched)||(tab===5?'Нравится':'Просмотрено');
+        tone=e.watched?'check':'heart';
+    }else if(e.watching && e.caption){
+        text=e.caption;
+    }else if(news){
+        text=news.label;tone='fresh';
+    }else if(e.later){
+        text='Хочу посмотреть';tone='later';
+    }else if(e.watched || e.liked){
+        text=vaultDate(e.lastWatched)||(e.liked?'Нравится':'Просмотрено');
+        tone=e.liked?'heart':'check';
+    }else{
+        text=status || e.caption || (rows.length?downloadedSize(rows).replace(/\./g,','):'');
+    }
+    return {text:String(text),mark:mark,tone:tone,pct:pctDone};
+}
+function vaultPaint(node,e,tab){
+    var info=vaultLabel(e,tab), token=JSON.stringify(info);
+    if(node.lvLabel===token)return;
+    node.lvLabel=token;
+    var box=jq(node), line=box.find('.card__age').first();
+    if(!line.length)line=jq('<div class="card__age"></div>').appendTo(box);
+    line.empty().addClass('lv-caption').attr('title',info.text);
+    [info.mark,info.tone].forEach(function(icon){
+        if(icon)jq('<span class="lv-mark lv-'+icon+'">'+(icon==='fresh'?'':vaultIcons[icon]||'')+'</span>').appendTo(line);
+    });
+    jq('<span class="lv-text"></span>').text(info.text).appendTo(line);
+    line.toggleClass('lv-news',info.tone==='fresh');
+    box.find('.lv-loading').remove();
+    if(typeof info.pct==='number')jq('<span class="lv-loading"></span>').css('width',info.pct+'%').appendTo(box.find('.card__view').first());
+}
+function vaultCatalog(object){
+    if(!document.createDocumentFragment || !L.Maker || !L.Maker.make || !L.Maker.list ||
+        L.Maker.list().indexOf('Category')<0)return catalog(object);
+    function choice(value,count,fallback){
+        var n=Number(value);
+        return n>=0 && n<count && n%1===0?n:fallback;
+    }
+    var tab=choice(object.lvTab,vaultTabs.length,0), type=choice(object.lvType,vaultTypes.length,0);
+    var options=tab===2?vaultOrders:vaultOrders.slice(0,-1);
+    var order=choice(object.lvOrder,options.length,[0,0,7,1,2,0][tab]);
+    var toolbar=jq('<div class="lv-tabs" role="tablist"></div>');
+    var section=-1, root, list=[], map=Object.create(null), ready=false, timer, owner={heading:heading,queue:queue};
+    var comp=L.Maker.make('Category',object);
+    var context={where:'content',root:function(){return root;}};
+    object.page=1;
+    function current(){return !context.dead && vaultGridOwner===owner && L.Activity.active()===object;}
+    function content(){return current() && !context.reviewing && L.Controller.enabled().name==='content';}
+    function heading(){
+        if(!current())return false;
+        var title='Моя библиотека', space='', warning='';
+        if(tab===2 && lastHeading){
+            space=' '+lastHeading.title.replace(/^Скачанные · с/,'С').replace(/\./g,',');
+            warning=lastHeading.warning?' '+lastHeading.warning:'';
+        }
+        object.title=title;
+        var head=jq('.head__title').first();
+        if(head.text()!==title+space+warning){
+            head.text(title);
+            if(space)jq('<span class="lv-space"></span>').text(space).appendTo(head);
+            if(warning)jq('<span class="lv-space ln-deficit"></span>').text(warning).appendTo(head);
+        }
+        return true;
+    }
+    function select(nextTab,nextType,nextOrder,restore){
+        if(!content())return;
+        L.Activity.replace({page:1,lvTab:nextTab,lvType:nextType,lvOrder:nextOrder,lvFocus:restore||'',title:'Моя библиотека'});
+    }
+    function filters(){
+        if(!content())return;
+        var next=type;
+        function apply(sort){
+            if(next!==type || sort!==order)select(tab,next,sort);
+        }
+        function choices(){
+            return vaultTypes.map(function(label,i){
+                return {title:label,heading:i===0?'Тип':'',checked:i===next,stay:true,run:function(redraw){
+                    next=i;
+                    redraw(choices(),i);
+                }};
+            }).concat(options.map(function(label,i){
+                return {title:label,heading:i===0?'Порядок':'',checked:i===order,run:function(){apply(i);}};
+            }));
+        }
+        vaultDrawer({title:'Фильтры и сортировка',rows:choices(),focus:next,cancel:function(){apply(order);}});
+    }
+    function hold(e){
+        var node=e.target;
+        if(!node.lvPoster || node.lvNativeMenu || preview)return;
+        e.stopImmediatePropagation();
+        if(!content())return;
+        comp.last=node;
+        context.native=function(){
+            node.lvNativeMenu=true;
+            try{L.Utils.trigger(node,'hover:long');}finally{node.lvNativeMenu=false;}
+        };
+        vaultLong(node,node.lvPoster,context);
+    }
+    function collect(){
+        list=vaultList(vaultEntries(),tab,type,order);
+        map=Object.create(null);
+        list.forEach(function(e){map[e.key]=e;});
+    }
+    function queue(){
+        if(!current() || !ready || timer)return;
+        timer=setTimeout(function(){
+            timer=null;
+            if(!content())return;
+            var fresh=vaultList(vaultEntries(),tab,type,order);
+            if(fresh.length!==list.length || fresh.some(function(e){return !map[e.key];})){
+                var wanted=comp.last && comp.last.lvPoster, key=wanted && wanted.lnGroup;
+                if(key && fresh.length && !fresh.some(function(e){return e.key===key;}))
+                    key=fresh[Math.min(comp.active||0,fresh.length-1)].key;
+                return select(tab,type,order,key);
+            }
+            // Refresh status in place. Never reorder items under a moving focus.
+            fresh.forEach(function(e){map[e.key]=e;});
+            comp.items.forEach(function(item){
+                var node=item.render(true), e=map[node.lvPoster.lnGroup];
+                if(e)vaultPaint(node,e,tab);
+            });
+        },0);
+    }
+    function page(number,done){
+        var entries=list.slice((number-1)*24,number*24), missing=[], byKey=Object.create(null);
+        entries.forEach(function(e){
+            if(e.card)byKey[e.key]=e.card;
+            else missing.push({key:e.key,rows:e.rows.length?e.rows:e.archives.length?e.archives:[{name:'Карточка '+e.key.split('-').pop()}]});
+        });
+        function finish(data){
+            if(context.dead)return;
+            if(data)data.results.forEach(function(d){byKey[d.lnGroup]=d;});
+            done({page:number,total_pages:Math.ceil(list.length/24),results:entries.map(function(e){
+                var d=byKey[e.key], item={lnGroup:e.key};
+                // Lampa annotates its cards with params and event handlers.
+                Object.keys(d).forEach(function(k){if(k!=='params' && k!=='lnGroup')item[k]=d[k];});
+                return item;
+            })});
+        }
+        if(missing.length)loadPage(missing,1,finish,function(){return context.dead;});
+        else finish();
+    }
+    function focusTab(i){
+        i=Math.max(0,Math.min(vaultTabs.length,i));
+        section=i;
+        L.Controller.collectionSet(toolbar);
+        var button=toolbar.children().eq(i);
+        L.Controller.collectionFocus(button,toolbar);
+        var nav=toolbar[0], pos=button[0].offsetLeft, right=pos+button[0].offsetWidth;
+        if(pos<nav.scrollLeft)nav.scrollLeft=pos;
+        if(right>nav.scrollLeft+nav.clientWidth)nav.scrollLeft=right-nav.clientWidth;
+    }
+    function cards(){
+        if(!comp.items.length)return;
+        section=-1;
+        L.Controller.collectionSet(root);
+        L.Controller.collectionFocus(comp.last||comp.items[0].render(true),root);
+    }
+    function controller(control){
+        var up=control.up, down=control.down, left=control.left, right=control.right, toggle=control.toggle;
+        control.up=function(){
+            if(section>=0)back('head');
+            else if(comp.last && comp.items.length && comp.last.offsetTop===comp.items[0].render(true).offsetTop)focusTab(tab);
+            else up();
+        };
+        control.down=function(){if(section<0)down();else cards();};
+        control.left=function(){
+            if(section<0)left();
+            else if(section)focusTab(section-1);
+            else back('menu');
+        };
+        control.right=function(){if(section<0)right();else focusTab(section+1);};
+        control.toggle=function(){
+            if(section>=0 || !comp.items.length)focusTab(section<0?tab:section);
+            else toggle();
+            queue();
+        };
+    }
+    function create(){
+        root=comp.render(true);
+        jq(root).addClass('lv-grid').prepend(toolbar);
+        root.addEventListener('hover:long',hold,true);
+        comp.scroll.minus(toolbar);
+        vaultTabs.forEach(function(label,i){
+            jq('<div class="lv-tab selector" role="tab"></div>').text(label).attr('aria-selected',i===tab?'true':'false')
+                .on('hover:enter',function(){
+                    if(!content())return;
+                    if(i===tab)cards();else select(i,type,undefined);
+                }).appendTo(toolbar);
+        });
+        var caption=(type?vaultTypes[type]+' · ':'')+options[order];
+        jq('<div class="lv-filter selector" role="button">'+vaultIcons.filter+'<span></span></div>')
+            .on('hover:enter',filters).appendTo(toolbar).find('span').text(caption);
+        collect();
+        if(!list.length){
+            var message=type?'В этой вкладке нет '+(type===1?'фильмов':'сериалов'):'Здесь пока пусто';
+            jq('<div class="lv-empty"></div>').text(message).appendTo(comp.body);
+            ready=true;comp.activity.loader(false);return;
+        }
+        // Restore only the pages that were visible before a membership change.
+        // A tab or filter change always starts at the beginning.
+        var target=1, initial=[];
+        if(object.lvFocus)list.some(function(e,index){
+            if(e.key!==object.lvFocus)return false;
+            target=Math.floor(index/24)+1;
+            return true;
+        });
+        function append(data){
+            initial=initial.concat(data.results);
+            if(data.page<target)return page(data.page+1,append);
+            object.page=data.page;
+            data.results=initial;
+            ready=true;section=-1;
+            comp.build(data);
+        }
+        page(1,append);
+    }
+    comp.use({
+        onCreate:create,
+        onNext:function(resolve,reject){
+            page(object.page,function(data){if(data.results.length)resolve(data);else reject();});
+        },
+        onInstance:function(item,d){
+            item.use({onEnter:function(){if(content())openCard(d);},onFocus:function(){
+                section=-1;
+                if(d.backdrop_path && L.Background && L.Utils.cardImgBackground)L.Background.change(L.Utils.cardImgBackground(d));
+            }});
+        },
+        onAppend:function(item,d){
+            var node=item.render(true);
+            node.lvPoster=d;
+            if(d.lnGroup===object.lvFocus)comp.last=node;
+            vaultPaint(node,map[d.lnGroup],tab);
+        },
+        onController:controller,onRight:filters,
+        onStart:function(){vaultGridOwner=owner;heading();},
+        onPause:function(){if(vaultGridOwner===owner)vaultGridOwner=null;},
+        onDestroy:function(){
+            context.dead=true;
+            if(vaultGridOwner===owner)vaultGridOwner=null;
+            clearTimeout(timer);
+            if(root)root.removeEventListener('hover:long',hold,true);
+            if(context.dismiss)context.dismiss(false);
+        }
+    });
+    return comp;
+}
