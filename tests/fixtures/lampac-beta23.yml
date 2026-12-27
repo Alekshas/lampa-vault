@@ -1,0 +1,98 @@
+# Synthetic Docker Compose fixture for local checks only. Do not deploy.
+services:
+  lampac:
+    image: immisterio/lampac:latest
+    pull_policy: never
+    restart: always
+    expose:
+      - "9118"
+    volumes:
+      - /srv/example/lampac:/opt/lampac/
+      - lampac_home:/home
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
+  # Only the existing Lampa origin, with the same LAN limits and WebSocket proxy.
+  lampa-web:
+    image: nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    restart: unless-stopped
+    depends_on: [lampac]
+    user: "1000:1000"
+    ports:
+      - "192.168.10.20:9118:9118"
+      - "192.168.10.20:9122:9122"
+    networks: [default, qbt]
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700,size=64m
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+  lampa-vault:
+    image: ghcr.io/alekshas/lampa-vault:2.0.0-beta.23
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      NAS_HOST: "192.168.10.20:9121"
+      EXTRA_ORIGINS: "http://192.168.10.20:9118"
+      LAMPA_SYNC_ORIGIN: "http://192.168.10.20:9118"
+      # Пусто — использовать TorrServer из Lampa. Адрес доступен клиентам.
+      TORRSERVER_URL: "${TORRSERVER_URL:-}"
+      REQUIRE_HISTORY: "1"
+      NAS_SUBNET: "192.168.10.0/24"
+      NAS_GATEWAY: "172.30.0.1"
+      PREVIEW: "0"
+      QBT_USER: "${QBT_USER:-admin}"
+      QBT_PASSWORD: "${QBT_PASSWORD:-}"
+      ZIDOO_HOST: "${LAMPA_ZIDOO_HOST-192.168.10.30}"
+      ZIDOO_SMB_ROOT: "/mnt/smb/192.168.10.20#data/torrents/lampa"
+      ZIDOO_INTERVAL: "10"
+      NAS_CARDS: '{}'
+      TZ: UTC
+    networks: [default, qbt]
+    ports:
+      - "192.168.10.20:9121:9121"
+    volumes:
+      - /srv/example/data/torrents/lampa:/data/torrents/lampa:ro
+      - lampa_history_v2:/state
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700,size=64m
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  lampa-qbt:
+    image: example.invalid/qbittorrent:test
+    pull_policy: never
+    restart: unless-stopped
+    stop_grace_period: 1m
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      UMASK: "002"
+      TZ: UTC
+      LIBTORRENT: v2
+      WEBUI_PORTS: 8080/tcp
+      VPN_ENABLED: "false"
+    expose: ["8080"]
+    volumes:
+      - lampa_qbt_config:/config
+      - /srv/example/data/torrents/lampa:/data/torrents/lampa
+    networks:
+      qbt:
+        aliases: [qbittorrent]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+
+volumes:
+  lampac_home: {}
+  lampa_qbt_config: {}
+  lampa_history_v2:
+    external: true
+    name: lampac_lampa_history_v2
+
+networks:
+  qbt: {}

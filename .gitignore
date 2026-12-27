@@ -19,6 +19,7 @@
 /container/*
 !/container/*.py
 !/container/nginx.conf
+!/container/home-proxy.conf
 !/client/
 /client/*
 !/client/*.js
@@ -33,8 +34,7 @@
 !/tests/fixtures/
 /tests/fixtures/*
 !/tests/fixtures/lampac.yml
-!/tests/fixtures/lampac-beta2.yml
-!/tests/fixtures/lampac-restore.yml
+!/tests/fixtures/lampac-beta23.yml
 
 !/deploy/
 /deploy/*

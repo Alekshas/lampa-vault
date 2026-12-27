@@ -14,14 +14,14 @@ import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT=Path(__file__).resolve().parent
-RUNTIME=('VERSION','container/start.py','container/nginx.conf','server/backend.py','server/downloads.py','server/history.py',
+RUNTIME=('VERSION','container/start.py','container/nginx.conf','container/home-proxy.conf','server/backend.py','server/downloads.py','server/history.py',
          'server/zidoo.py','server/qbittorrent.py','server/settings.py','server/errors.py')
 PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.js','client/library.js',
                 'client/calendar.js','client/episodes.js','client/playback.js','client/files.js',
                 'client/downloads.js','client/sync.js','client/styles.css')
 TESTS=('test.py','test_qbt_url.py','test_history_start.py','test_main.py','test_chain.py','test_sync.py','test_split.py','smoke.py',
        'harness.js','test.js','test_chain.js','test_sync.js',
-       'fixtures/lampac.yml','fixtures/lampac-beta2.yml','fixtures/lampac-restore.yml')
+       'fixtures/lampac.yml','fixtures/lampac-beta23.yml')
 DEPLOY=('deploy/compose.yml','deploy/portainer/START.txt','deploy/portainer/HELP.txt',
         'deploy/portainer/portainer.env.example')
 PLATFORMS=('linux/amd64','linux/arm64')

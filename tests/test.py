@@ -94,7 +94,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual({Path(p).parts[0] for p in files},
                              {'Dockerfile','.dockerignore','VERSION','client','server','container'})
             self.assertEqual({Path(p).name for p in build.RUNTIME},
-                             {'VERSION','start.py','nginx.conf','backend.py','downloads.py','history.py','zidoo.py',
+                             {'VERSION','start.py','nginx.conf','home-proxy.conf','backend.py','downloads.py','history.py','zidoo.py',
                               'qbittorrent.py','settings.py','errors.py'})
             self.assertEqual((context/'Dockerfile').read_bytes(),(build.ROOT/'Dockerfile').read_bytes())
             with (context/'Dockerfile').open('a') as dockerfile:
@@ -244,7 +244,8 @@ class Test(unittest.TestCase):
             self.assertEqual(current[key],installed[key])
         for options in (dict(LAMPA_SYNC='true'),dict(LAMPA_URL='*'),dict(LAMPA_URL=origin,EXTRA_ORIGINS=origin),
                         dict(LAMPA_URL=origin,LAMPA_SYNC='yes'),dict(LAMPA_URL=origin+'/path'),
-                        dict(LAMPA_URL=origin+',https://another.test')):
+                        dict(LAMPA_URL=origin+',https://another.test'),
+                        dict(EXTRA_ORIGINS=origin,LAMPA_SYNC_ORIGIN=origin,LAMPA_SYNC='false',PREVIEW='0')):
             with self.assertRaises(ValueError):
                 read(**options)
 

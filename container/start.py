@@ -38,13 +38,29 @@ def preserve_history(path, required=True):
         print('NAS history snapshot ready',flush=True)
 
 def nginx_config():
-    from settings import WEB_HOST, ORIGINS
+    from settings import WEB_HOST, ORIGINS, binary_setting
     config=Path('nginx.conf').read_text()
     gateway=os.getenv('NAS_GATEWAY','').strip()
     params=dict(NAS_HOST=WEB_HOST,
                 NAS_SUBNET=str(ipaddress.IPv4Network(os.environ['NAS_SUBNET'])),
                 GATEWAY_RULE=f'allow {ipaddress.IPv4Address(gateway)};' if gateway else '',
                 CORS_MAP='\n    '.join('"%s" $http_origin;' % x for x in sorted(ORIGINS)))
+    params['HOME_PROXY']=''
+    if binary_setting('HOME_PROXY','0'):
+        from qbittorrent import configured_origin
+        from urllib.parse import urlsplit
+        host, _, port=WEB_HOST.partition(':')
+        ip=str(ipaddress.IPv4Address(host))
+        if port!='9121' or f'http://{ip}:9118' not in ORIGINS:
+            raise ValueError('HOME_PROXY requires NAS_IP:9121 and Lampa on the same IPv4 address at 9118')
+        # This optional WebUI must only forward to the designated Docker service.
+        qbt=configured_origin()
+        dest=urlsplit(qbt)
+        if dest.scheme!='http' or dest.hostname!='qbittorrent':
+            raise ValueError('HOME_PROXY requires an internal http://qbittorrent origin')
+        params.update(HOME_PROXY=Path('home-proxy.conf').read_text().rstrip(),
+                      HOME_IP=ip,HOME_IP_PATTERN=ip.replace('.','[.]'),
+                      QBT_HOST=dest.netloc,QBT_URL=qbt)
     for k,v in params.items():
         config=config.replace('${'+k+'}',v)
     return config

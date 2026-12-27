@@ -3,6 +3,7 @@
 !VERSION
 !container/start.py
 !container/nginx.conf
+!container/home-proxy.conf
 !container/bundle.py
 !server/backend.py
 !server/downloads.py

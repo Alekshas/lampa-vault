@@ -1,4 +1,4 @@
-"""Check the split stack and the upgrade from beta.2 without opening the real volume."""
+"""Check the three-service stack against beta.23 with disposable history."""
 import json
 import os
 from pathlib import Path
@@ -22,69 +22,56 @@ def config(file, **overrides):
 
 
 def check_stack():
-    old=config('fixtures/lampac-beta2.yml')
+    old=config('fixtures/lampac-beta23.yml')
     current=config('fixtures/lampac.yml')
     services=current['services']
-    assert set(services)=={'lampac','lampa-web','lampa-vault','lampa-qbt'}
+    assert set(services)=={'lampac','lampa-vault','lampa-qbt'}
     for service in services.values():
         assert service['labels']['com.centurylinklabs.watchtower.enable']=='false'
-    previous=old['services']['lampa-web']
-    assert services['lampac']['pull_policy']=='never'
-    assert services['lampac']['image']==old['services']['lampac']['image']
-    mounts=services['lampac']['volumes']
-    assert all(v in mounts for v in old['services']['lampac']['volumes'])
-    assert any(v['type']=='volume' and v['source']=='lampac_home' and v['target']=='/home' for v in mounts)
-    assert current['volumes']['lampac_home']['name']=='lampac_lampac_home'
-    web=services['lampa-web']
-    assert web['image'].startswith('nginx:') and web['depends_on'].keys()=={'lampac'}
-    assert not web.get('volumes') and not web.get('environment')
-    assert web['networks'].keys()=={'default','qbt'}
-    assert sorted((p['published'],p['target']) for p in web['ports'])==[('9118',9118),('9122',9122)]
-    assert all(p['host_ip']==previous['ports'][0]['host_ip'] for p in web['ports'])
-    conf=web['entrypoint'][-1]
-    assert 'lampac:9118' in conf and 'proxy_set_header Upgrade' in conf
-    assert 'sub_filter' not in conf and 'location = /lampa-vault.js { return 404; }' in conf
-    assert 'location = /lampa-nas.js { return 404; }' in conf
-    assert 'location ^~ /_nas/ { return 404; }' in conf
+    for name in ('lampac','lampa-qbt'):
+        assert old['services'][name]==services[name] and not services[name].get('ports')
+    assert current['volumes']==old['volumes']
     nas=services['lampa-vault']
+    previous=old['services']['lampa-vault']
     assert nas['image']=='ghcr.io/alekshas/lampa-vault:'+b.VERSION
     assert nas['networks'].keys()=={'default','qbt'}
-    for component in (nas,web):
-        assert component['read_only'] and component['user']=='1000:1000'
-    port,=nas['ports']
-    assert port['published']=='9121' and port['target']==9121
+    assert nas['read_only'] and nas['user']=='1000:1000'
+    assert nas['volumes']==previous['volumes']
+    ports=lambda rows: sorted((p['host_ip'],p['published'],p['target']) for p in rows)
+    assert ports(nas['ports'])==ports(previous['ports']+old['services']['lampa-web']['ports'])
+    assert {p['target'] for p in nas['ports']}=={9118,9121,9122}
     env=nas['environment']
-    assert env['NAS_HOST']==port['host_ip']+':9121'
-    assert env['EXTRA_ORIGINS']=='http://'+previous['environment']['NAS_HOST']
-    assert config('fixtures/lampac.yml',TORRSERVER_URL='http://media.test:8090')['services']['lampa-vault']['environment']['TORRSERVER_URL']=='http://media.test:8090'
+    assert env['LAMPA_URL']==previous['environment']['EXTRA_ORIGINS']==previous['environment']['LAMPA_SYNC_ORIGIN']
+    assert env['LAMPA_SYNC']=='true' and env['HOME_PROXY']=='1'
+    for name in ('NAS_HOST','NAS_GATEWAY','NAS_SUBNET','QBT_USER','QBT_PASSWORD','ZIDOO_HOST','ZIDOO_SMB_ROOT',
+                 'REQUIRE_HISTORY','PREVIEW','TORRSERVER_URL'):
+        assert env[name]==previous['environment'][name],name
     assert env['REQUIRE_HISTORY']=='1' and env['PREVIEW']=='0'
-    for k,v in previous['environment'].items():
-        if k!='NAS_HOST':
-            assert env[k]==v,k
     assert config('fixtures/lampac.yml',LAMPA_ZIDOO_HOST='')['services']['lampa-vault']['environment']['ZIDOO_HOST']==''
-    volumes={v['target']:v for v in nas['volumes']}
-    assert set(volumes)=={'/data/torrents/lampa','/state'}
-    for v in previous['volumes']:
-        if v['target']!='/legacy':
-            assert volumes[v['target']]==v
-    volume=current['volumes']['lampa_history_v2']
-    assert volume['external'] and volume['name']==old['volumes']['lampa_history_v2']['name']
-    rollback=config('fixtures/lampac-restore.yml')
-    assert set(rollback['services'])=={'lampac','lampa-web'}
-    restore=rollback['services']['lampa-web']
-    assert restore['image']==previous['image'] and restore['ports']==previous['ports']
-    assert restore['environment']==previous['environment']
-    assert rollback['volumes']['lampa_history_v2']==volume
-    assert rollback['services']['lampac']==services['lampac']
-    assert rollback['volumes']['lampac_home']==current['volumes']['lampac_home']
-    assert any(v['source']=='lampa_history_v2' and v['target']=='/state' for v in restore['volumes'])
+    assert config('fixtures/lampac.yml',TORRSERVER_URL='http://media.test:8090')['services']['lampa-vault']['environment']['TORRSERVER_URL']=='http://media.test:8090'
+    assert current['volumes']['lampa_history_v2']['external']
     subprocess.run([sys.executable,'-B','-c',"""
 import start,downloads as b
 assert not b.PREVIEW and b.PASSWORD=='example'
 assert b.WEB_HOST=='192.168.10.20:9121'
 assert b.ORIGINS=={'http://192.168.10.20:9118','http://192.168.10.20:9121'}
 conf=start.nginx_config()
-assert 'sub_filter' not in conf and 'lampac:' not in conf
+assert 'sub_filter' not in conf and 'add_after_body' not in conf and 'lampac:9118' in conf
+assert 'listen 9118;' in conf and 'listen 9122;' in conf and 'proxy_set_header Upgrade' in conf
+assert 'qbittorrent:8080' in conf and 'deny all;' in conf and '${' not in conf
+import os
+os.environ['QBT_URL']='http://qbittorrent:9122'
+assert 'qbittorrent:9122' in start.nginx_config()
+os.environ['QBT_URL']='http://untrusted.test'
+try:
+    start.nginx_config()
+except ValueError: pass
+else: raise AssertionError('Proxy must only forward to the qBittorrent service')
+os.environ.pop('HOME_PROXY')
+os.environ.pop('NAS_GATEWAY')
+public=start.nginx_config()
+assert 'lampac:' not in public and 'listen 9122' not in public and 'listen 9118' not in public
+assert '172.30.0.1' not in public and 'deny all;' in public
 assert 'listen 9121;' in conf and 'proxy_pass http://127.0.0.1:8789' in conf
 assert all(origin in conf for origin in b.ORIGINS)
 assert 'allow 192.168.10.0/24;' in conf and 'allow 172.30.0.1;' in conf
@@ -92,7 +79,7 @@ js=b.plugin()
 assert '"preview":false' in js and '"zidoo":true' in js and '"server":"http://192.168.10.20:9121"' in js
 assert 'example' not in js and all(origin in js for origin in b.ORIGINS)
 """],check=True,env=env)
-    print('PASS 9118 proxy, 9121 extension, one NAS service, preserved settings and existing volume')
+    print('PASS 9118/9121/9122 gateway, isolated public mode, preserved beta.23 settings and volumes')
 
 
 def check_history():

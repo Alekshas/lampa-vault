@@ -29,6 +29,10 @@ def webui_origin(value):
     return value.rstrip('/').lower()
 
 
+def configured_origin():
+    return webui_origin(os.getenv('QBT_URL', 'http://qbittorrent:8080'))
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -36,7 +40,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class Client:
     def __init__(self, user, password, preview):
-        self.base = webui_origin(os.getenv('QBT_URL', 'http://qbittorrent:8080'))
+        self.base = configured_origin()
         self.user, self.password, self.preview = user, password, preview
         self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}),
             NoRedirect(), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))

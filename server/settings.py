@@ -20,7 +20,8 @@ REQUIRE_HISTORY = binary_setting('REQUIRE_HISTORY','0')
 # Keep the two separate origins of installed beta.23 stacks on an image-only update.
 page = os.getenv('LAMPA_URL','').strip()
 legacy = os.getenv('EXTRA_ORIGINS','').strip()
-if page and (legacy or os.getenv('LAMPA_SYNC_ORIGIN')):
+legacy_sync = os.getenv('LAMPA_SYNC_ORIGIN','').strip()
+if (page and (legacy or legacy_sync)) or ('LAMPA_SYNC' in os.environ and legacy_sync):
     raise ValueError('Use LAMPA_URL with LAMPA_SYNC or the previous origin settings')
 ORIGINS = {LAMPA_ORIGIN, page} if page else {LAMPA_ORIGIN} | {s.strip() for s in legacy.split(',') if s.strip()}
 for allowed in ORIGINS:
@@ -30,7 +31,7 @@ for allowed in ORIGINS:
 sync = os.getenv('LAMPA_SYNC','false').lower()
 if sync not in ('true','false','1','0') or (sync in ('1','true') and not page):
     raise ValueError('LAMPA_SYNC must be true or false and requires LAMPA_URL when enabled')
-SYNC_ORIGIN = page if sync in ('1','true') else os.getenv('LAMPA_SYNC_ORIGIN','').strip()
+SYNC_ORIGIN = page if sync in ('1','true') else legacy_sync
 if PREVIEW:
     SYNC_ORIGIN = ''
 if SYNC_ORIGIN and SYNC_ORIGIN not in ORIGINS:

@@ -1,4 +1,4 @@
-"""Exercise both nginx servers in a private Docker network with no published ports."""
+"""Exercise all three Vault listeners in a private network with no published ports."""
 import json
 import os
 from pathlib import Path
@@ -17,8 +17,28 @@ class Handler(BaseHTTPRequestHandler):
     stage='queuedUP'
     def log_message(self,*args): pass
     def do_GET(self):
-        if self.server.server_port==9118:
-            body=b'/* script */' if self.path.endswith('.js') else b'<html><body>Lampa</body></html>'
+        if self.path=='/mock/headers':
+            body=json.dumps({k:self.headers.get(k) for k in
+                             ('Host','Origin','Referer','X-Forwarded-Host')}).encode()
+        elif self.path=='/mock/redirect':
+            self.send_response(200)
+            self.send_header('X-Accel-Redirect','/_nas_file/'+'ba'*20+'/demo.mp4')
+            self.end_headers()
+            return self.wfile.write(b'upstream response')
+        elif self.server.server_port==9118:
+            if self.path=='/nws':
+                if (self.headers.get('Upgrade','').lower()!='websocket' or
+                    self.headers.get('Connection','').lower()!='upgrade' or
+                    self.headers.get('Sec-WebSocket-Key')!='dGhlIHNhbXBsZSBub25jZQ=='):
+                    return self.send_error(400)
+                self.protocol_version='HTTP/1.1'
+                self.send_response(101)
+                self.send_header('Upgrade','websocket')
+                self.send_header('Connection','Upgrade')
+                self.send_header('Sec-WebSocket-Accept','s3pPLMBiTxaQ9kYGzzhZRbK+xOo=')
+                return self.end_headers()
+            script=self.path.partition('?')[0].endswith('.js')
+            body=b'/* script */' if script else b'<html><body>Lampa</body></html>'
         elif self.path=='/api/v2/app/version':
             body=b'v5.0.0'
         elif self.path.startswith('/api/v2/torrents/info?'):
@@ -84,9 +104,39 @@ with sqlite3.connect(b.DB) as db:
 os.execlp('python','python','-B','-u','start.py')
 """
 
+# The mock is a peer on an isolated Docker network outside NAS_SUBNET. Even
+# valid Host headers and a claimed local address must not grant it access.
+PEER = """
+import http.client,sys
+for port,path in ((9118,'/'),(9121,'/_nas/health'),(9122,'/api/v2/app/version')):
+    c=http.client.HTTPConnection('lampa-vault',port,timeout=4)
+    c.request('GET',path,headers={'Host':f'{sys.argv[1]}:{port}',
+              'X-Real-IP':sys.argv[1],'X-Forwarded-For':sys.argv[1]})
+    with c.getresponse() as r:
+        assert r.status==403,(port,r.status)
+    c.close()
+"""
+
 PROBE = """
 import http.client,json,os,time
-origin=os.environ['EXTRA_ORIGINS']
+from urllib.parse import urlsplit
+origin=os.environ['LAMPA_URL']
+ip=urlsplit(origin).hostname
+ui=f'http://{ip}:9122'
+upstream=os.environ['QBT_URL']
+def get(port,path,**headers):
+    headers.setdefault('Host',f'{ip}:{port}')
+    c=http.client.HTTPConnection('127.0.0.1',port,timeout=4)
+    try:
+        c.request('GET',path,headers=headers)
+        with c.getresponse() as r:
+            if r.status==101:
+                assert r.getheader('Upgrade').lower()=='websocket'
+                assert r.getheader('Sec-WebSocket-Accept')=='s3pPLMBiTxaQ9kYGzzhZRbK+xOo='
+            return r.status,r.read()
+    finally:
+        c.close()
+
 def request(path,method='GET',body=None,**extra):
     c=http.client.HTTPConnection('127.0.0.1',9121,timeout=4)
     headers={'Host':os.environ['NAS_HOST'],'Origin':origin,'X-Lampa-Vault':'1','Content-Type':'application/json'}
@@ -97,16 +147,41 @@ def request(path,method='GET',body=None,**extra):
         if r.status in (200,204,206):
             assert r.getheader('Access-Control-Allow-Origin')==origin
         return r.status,data,r.getheader('Content-Range')
-for _ in range(60):
+for _ in range(100):
     try:
-        if request('/_nas/health')[0]==200: break
+        if (request('/_nas/health')[0]==200 and get(9118,'/')[0]==200 and
+                get(9122,'/api/v2/app/version')==(200,b'v5.0.0')): break
     except OSError: pass
     time.sleep(.1)
+else:
+    raise AssertionError('Home proxy listeners did not become ready')
+for port,path in ((9118,'/'),(9121,'/_nas/health'),(9122,'/api/v2/app/version')):
+    for wrong in (ip,f'{ip}:9999',f'untrusted.test:{port}'):
+        assert get(port,path,Host=wrong)[0]==403,(port,wrong)
+for port in (9118,9122):
+    assert get(port,'/mock/redirect')==(200,b'upstream response')
+assert get(9118,'/')==(200,b'<html><body>Lampa</body></html>')
+assert json.loads(get(9118,'/mock/headers')[1])['Host']==urlsplit(origin).netloc
+for path in ('/lampainit.js','/app.min.js','/lampa-main/app.min.js','/tmdbproxy.js?v=1','/other.js'):
+    assert get(9118,path)==(200,b'/* script */'),path
+for path in ('/lampa-vault.js','/lampa-nas.js','/_nas/health','/_nas_file/demo.mp4'):
+    assert get(9118,path)[0]==404,path
+assert get(9118,'/nws',Upgrade='websocket',Connection='Upgrade',
+           **{'Sec-WebSocket-Key':'dGhlIHNhbXBsZSBub25jZQ==','Sec-WebSocket-Version':'13'})[0]==101
+for bad in ('http://untrusted.test',origin,ui+'.invalid',ui.replace('.','x')):
+    assert get(9122,'/mock/headers',Origin=bad,Referer=ui+'/')[0]==403
+    assert get(9122,'/mock/headers',Origin=ui,Referer=bad+'/')[0]==403
+for headers in ({},{'Origin':ui,'Referer':ui+'/index.html'}):
+    status,raw=get(9122,'/mock/headers',**headers)
+    assert status==200 and json.loads(raw)=={
+        'Host':urlsplit(upstream).netloc, 'X-Forwarded-Host':urlsplit(ui).netloc,
+        'Origin':upstream if headers else None, 'Referer':upstream+'/' if headers else None},raw
 assert request('/')[0]==404
 assert request('/_nas/list','OPTIONS')[0]==204
 assert request('/_nas/list','OPTIONS',Origin='http://untrusted.test')[0]==403
 status,js,_=request('/lampa-vault.js')
 assert status==200 and origin.encode() in js and os.environ['NAS_HOST'].encode() in js
+assert request('/lampa-nas.js')[:2]==(200,js)
 assert json.loads(request('/_nas/health')[1])['home_sync']
 body=dict(since=0,changes=[dict(key='book:33',at=5,value=dict(title='Demo',source='tmdb'))])
 assert request('/_nas/sync','POST',body,Origin='http://untrusted.test')[0]!=200
@@ -153,17 +228,13 @@ assert request('/_nas_file/'+task['hash']+'/demo.mp4')[0]==404
 """
 
 def main():
-    stack=Path('fixtures/lampac.yml').read_text()
     image='lampa-vault-test:'+Path('VERSION').read_text().strip()
-    # Keep the Compose escaping and nginx entrypoint, omit host bindings.
-    proxy=stack[stack.index('  lampa-web:'):stack.index('  lampa-vault:')]
-    proxy=proxy[:proxy.index('    ports:')]+proxy[proxy.index('    read_only:'):]
-    proxy=proxy.replace('restart: unless-stopped','restart: "no"')
     cmd=['docker','compose','-p','lncheck'+uuid.uuid4().hex[:12]]
     cfg=subprocess.check_output(cmd+['-f','fixtures/lampac.yml','config','--format','json'],
-                                env=dict(os.environ,QBT_USER='fixture',QBT_PASSWORD='fixture',LAMPA_ZIDOO_HOST=''))
+                                env=dict(os.environ,QBT_USER='fixture',QBT_PASSWORD='fixture',
+                                         LAMPA_ZIDOO_HOST='',TORRSERVER_URL=''))
     env=json.loads(cfg)['services']['lampa-vault']['environment']
-    env.pop('NAS_CARDS')
+    assert env['HOME_PROXY']=='1' and env['REQUIRE_HISTORY']=='1'
     nas=dict(image=image,read_only=True,cap_drop=['ALL'],environment=env,
              tmpfs=[p+':uid=1000,gid=1000,mode=0700' for p in ('/state','/tmp','/data/torrents/lampa')],
              entrypoint=['python','-B','-c',SEED])
@@ -171,31 +242,20 @@ def main():
                 networks=dict(default=dict(aliases=['qbittorrent'])))
     with tempfile.TemporaryDirectory() as folder:
         path=Path(folder)/'split.yml'
-        path.write_text('services:\n'+proxy+'  lampac: '+json.dumps(lampac)+'\n  lampa-vault: '+json.dumps(nas)+
-                        '\nnetworks:\n  default:\n    internal: true\n')
+        path.write_text(json.dumps({'services':{'lampac':lampac,'lampa-vault':nas},
+                                    'networks':{'default':{'internal':True}}}))
         cmd+=['-f',str(path)]
         def run(*args,check=True):
             result=subprocess.run(cmd+list(args),capture_output=True,text=True,timeout=50)
             if check and result.returncode:
-                raise RuntimeError(result.stderr[-800:])
+                raise RuntimeError((result.stdout+result.stderr)[-1200:])
             return result
-        def page(path='/'):
-            return run('exec','-T','lampa-web','wget','-qO-','--header','Host: '+env['EXTRA_ORIGINS'][7:],
-                       'http://127.0.0.1:9118'+path).stdout
         try:
-            run('up','--pull','missing','-d')
+            run('up','--pull','never','-d')
             run('exec','-T','lampa-vault','python','-B','-c',PROBE)
-            assert page()=='<html><body>Lampa</body></html>'
-            setting='s.account_use = s.account_sync = false'
-            init=page('/lampainit.js')
-            assert init.startswith('/* script */') and init.count(setting)==1
-            for path in ('/app.min.js','/lampa-main/app.min.js'):
-                app=page(path)
-                assert app.endswith('/* script */') and app.count(setting)==1
-            assert page('/other.js')=='/* script */'
-            run('stop','-t','2','lampa-vault')
-            assert page()=='<html><body>Lampa</body></html>'
-            print('PASS isolated Docker 9118 + 9121, mock qBittorrent selection 6-8, cross-origin API, online history, SQLite, HTTP 206, Lampa stays up without NAS')
+            run('exec','-T','lampac','python','-B','-c',PEER,env['NAS_HOST'].split(':')[0])
+            print('PASS isolated Docker 9118/9121/9122, Host + LAN limits, WebSocket, unmodified scripts, '
+                  'qBittorrent Origin/Referer and selection 6-8, cross-origin API, online history, SQLite, HTTP 206')
         except Exception:
             print(run('logs','--tail','12',check=False).stdout[-1100:])
             raise
