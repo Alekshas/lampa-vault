@@ -1,11 +1,32 @@
 """One WebUI session and the adapters for magnet, .torrent and local Lampac."""
-import base64, hashlib, http.client, http.cookiejar, json, re, secrets, time
+import base64, hashlib, http.client, http.cookiejar, ipaddress, json, os, re, secrets, time
 import urllib.error, urllib.request
 from urllib.parse import parse_qsl, urlencode, urlsplit, quote
 from errors import Issue, Unavailable, check
 
-BASE = 'http://qbittorrent:8080'
 HASH = re.compile('[0-9a-f]{40}')
+
+
+def webui_origin(value):
+    # Validate before parsing. URL parsers can silently discard control characters.
+    match = re.fullmatch(r'https?://(\[[0-9a-f:.]{2,45}\]|[a-z0-9._-]{1,253})(?::([0-9]{1,5}))?/?',
+                         value, re.ASCII | re.IGNORECASE)
+    if not match:
+        raise ValueError('QBT_URL must be an HTTP(S) origin without credentials or path')
+    host, port = match.groups()
+    if port and not 1 <= int(port) <= 65535:
+        raise ValueError('Invalid QBT_URL port')
+    try:
+        if host.startswith('['):
+            ipaddress.IPv6Address(host[1:-1])
+        elif re.fullmatch('[0-9.]+', host):
+            ipaddress.IPv4Address(host)
+        elif not all(re.fullmatch('[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?', label)
+                     for label in host.lower().split('.')):
+            raise ValueError()
+    except ValueError:
+        raise ValueError('Invalid QBT_URL host') from None
+    return value.rstrip('/').lower()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -15,6 +36,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class Client:
     def __init__(self, user, password, preview):
+        self.base = webui_origin(os.getenv('QBT_URL', 'http://qbittorrent:8080'))
         self.user, self.password, self.preview = user, password, preview
         self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}),
             NoRedirect(), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -24,7 +46,7 @@ class Client:
     def request(self, route, fields=None, blob=None):
         if self.preview and route != 'auth/login':
             check(fields is None and blob is None, 'Изменения загрузок в бете отключены')
-        headers = {'Referer': BASE + '/', 'Origin': BASE}
+        headers = {'Referer': self.base + '/', 'Origin': self.base}
         body = None if fields is None else urlencode(fields).encode()
         if route == 'torrents/add':
             b = secrets.token_hex(24)
@@ -35,7 +57,7 @@ class Client:
             if blob:
                 body += prefix + b'torrents"; filename="item.torrent"\r\nContent-Type: application/x-bittorrent\r\n\r\n' + blob + b'\r\n'
             body += ('--' + b + '--\r\n').encode()
-        req = urllib.request.Request(BASE + '/api/v2/' + route, body, headers)
+        req = urllib.request.Request(self.base + '/api/v2/' + route, body, headers)
         with self.http.open(req, timeout=9) as r:
             if route == 'auth/login':
                 print('qBittorrent login HTTP', r.status)

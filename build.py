@@ -19,7 +19,7 @@ RUNTIME=('VERSION','container/start.py','container/nginx.conf','server/backend.p
 PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.js','client/library.js',
                 'client/calendar.js','client/episodes.js','client/playback.js','client/files.js',
                 'client/downloads.js','client/sync.js','client/styles.css')
-TESTS=('test.py','test_main.py','test_chain.py','test_sync.py','test_split.py','smoke.py',
+TESTS=('test.py','test_qbt_url.py','test_main.py','test_chain.py','test_sync.py','test_split.py','smoke.py',
        'harness.js','test.js','test_chain.js','test_sync.js',
        'fixtures/lampac.yml','fixtures/lampac-beta2.yml','fixtures/lampac-restore.yml')
 DEPLOY=('deploy/compose.yml','deploy/portainer/START.txt','deploy/portainer/HELP.txt',
@@ -217,6 +217,9 @@ def main():
         for test in ('test_main.py','test_chain.py','test_sync.py'):
             print('\n'.join(line for line in run_test(test).splitlines()
                             if line.startswith('PASS ')),flush=True)
+        for suite in ('test_qbt_url.py',):
+            result=run_test(suite,'-v')
+            print(suite,next(line for line in result.splitlines() if line.startswith('Ran ')),flush=True)
         if not args.local:
             return
         if any(source_file(ROOT,n).read_bytes()!=(folder/n).read_bytes() for n in PUBLIC):
