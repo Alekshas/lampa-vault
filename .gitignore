@@ -38,6 +38,7 @@
 
 !/deploy/
 /deploy/*
+!/deploy/README.md
 !/deploy/compose.yml
 !/deploy/portainer/
 /deploy/portainer/*
