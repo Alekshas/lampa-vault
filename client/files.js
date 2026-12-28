@@ -12,7 +12,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
     function merge(old,fresh,changes){
         if(old===fresh)return old;
         if(!old || old.name!==fresh.name || old.season!==fresh.season || old.addedOn!==fresh.addedOn ||
-            old.archived!==fresh.archived || old.restorable!==fresh.restorable ||
+            old.archived!==fresh.archived || old.restorable!==fresh.restorable || old.qbtOffline!==fresh.qbtOffline ||
             old.files.length!==fresh.files.length || old.files.some(function(f,i){
                 var next=fresh.files[i];
                 return f.id!==next.id || f.name!==next.name || f.video!==next.video ||
@@ -27,6 +27,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
             (fresh.historyRev===undefined && JSON.stringify(old.history)!==JSON.stringify(fresh.history)))changes.tiles=true;
         labels.concat(status).forEach(function(field){old[field]=fresh[field];});
         old.instance=fresh.instance;old.historyRev=fresh.historyRev;old.history=fresh.history;
+        old.sourceRev=fresh.sourceRev;
         old.files.forEach(function(file,i){
             var next=fresh.files[i];
             if(file.progress!==next.progress || !!file.url!==!!next.url || file.online!==next.online || file.lastUsed!==next.lastUsed)changes.tiles=true;
@@ -86,6 +87,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
                 var old=previous[row.hash];
                 // Do not poll file lists of finished or unchanged failed releases.
                 if(old && old.instance===instance && old.historyRev===row.historyRev &&
+                    old.sourceRev===row.sourceRev && old.qbtOffline===row.qbtOffline && old.addedOn===row.addedOn &&
                     old.state===row.state && old.progress===row.progress && old.size===row.size &&
                     old.name===row.name && old.failure===row.failure && old.selectionStuck===row.selectionStuck &&
                     old.recoveryRequired===row.recoveryRequired && old.startPending===row.startPending &&
@@ -168,6 +170,7 @@ function spoilerMask(rows,season){
 // Recreate one exact file. The temporary metadata selection never requests
 // the whole torrent, even if the tracker metadata is no longer available.
 function restoreFile(t,f,where){
+    if(t.qbtOffline)return note('qBittorrent временно недоступен');
     if(preview || !savedSource(t,f) || t.archived && !t.restorable)return note('Найдите другую раздачу');
     if(pending)return note('Дождитесь завершения запроса');
     var h=t.hash, current=beginOpening(), selection, target={id:f.id,name:f.name,size:f.size};
@@ -468,7 +471,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 var saved=card(knownTitle || releaseTitle(t),t.name,function(){
                     taskIndex=i;taskPage(t.hash);
                 },'ln-release','ОК — открыть список файлов');
-                saved.meta='Сохранённая раздача';
+                saved.meta=t.qbtOffline?'qBittorrent недоступен':'Сохранённая раздача';
                 saved.hash=t.hash;
                 return saved;
             }
@@ -727,13 +730,13 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 }
                 var needsSearch=archived && !canStream(f) && !others.length;
                 if(needsSearch)row(vaultIcons.search,'Найти другую раздачу',searchFiles);
-                if(!preview && archived && (t.restorable || f.archived && !t.archived)){
+                if(!preview && !t.qbtOffline && archived && (t.restorable || f.archived && !t.archived)){
                     row(vaultIcons.download,'Скачать',function(){
                         if(pending)return note('Дождитесь завершения запроса');
                         exit();restoreFile(t,f,where);
                     },volume(f.size));
                 }
-                if(!preview && (f.url || archived))historyActions(key,t,f).forEach(function(choice){
+                if(!preview && !t.qbtOffline && (f.url || archived))historyActions(key,t,f).forEach(function(choice){
                     var label=choice.action==='done' && !extra?'Отметить просмотренной':choice.title;
                     row(choice.action==='done'?vaultIcons.check:vaultIcons.restart,label,function(){
                         busy=true;

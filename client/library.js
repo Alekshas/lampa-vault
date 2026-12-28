@@ -21,6 +21,8 @@ function readBudget(res){
     return previous!==availableSpace;
 }
 function libraryHeading(res){
+    if(res && res.qbtOffline)return {title:'Скачанные',warning:'qBittorrent недоступен',offline:true,
+        text:'Скачанные · qBittorrent недоступен'};
     var title='Скачанные · '+freeText(res).replace(/^С/,'с'), warning='';
     if(res && typeof res.free==='number'){
         var left=(res.items||[]).reduce(function(n,t){return n+(t.pick?0:Math.max(0,t.left||0));},0);
@@ -118,6 +120,8 @@ function show(title, rows, cancel) {
         onSelect:function(a){ if(a.onSelect) a.onSelect(); }});
 }
 function problem(t){
+    if(t.failure==='binding')return 'Проверьте привязку раздачи';
+    if(t.failure==='offline')return 'qBittorrent недоступен';
     if(t.recoveryRequired)return 'Проверьте раздачу в qBittorrent';
     if(t.startPending)return 'Запуск не подтверждён';
     if(t.state==='missingFiles')return 'Файлы не найдены';

@@ -141,12 +141,14 @@ function vaultCatalog(object){
     function heading(){
         if(!current())return false;
         var title=vaultTitle, space='', warning='';
-        if(tab===vaultDownloads && lastHeading){
+        if(lastHeading && lastHeading.offline){
+            warning=' '+lastHeading.warning;
+        }else if(tab===vaultDownloads && lastHeading){
             space=' '+lastHeading.title.replace(/^Скачанные · с/,'С').replace(/\./g,',');
             warning=lastHeading.warning?' '+lastHeading.warning:'';
         }
         object.title=title;
-        var hint=!preview && !vaultHeld && list.length && !space?' Удерживайте ОК на постере для меню':'';
+        var hint=!preview && !vaultHeld && list.length && !space && !warning?' Удерживайте ОК на постере для меню':'';
         var head=jq('.head__title').first();
         if(head.text()!==title+space+warning+hint){
             head.text(title);

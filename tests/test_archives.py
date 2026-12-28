@@ -212,6 +212,61 @@ class CaptureTest(unittest.TestCase):
         self.addCleanup(sync.stop)
         self.pick = dict(hash=self.h, key=self.key, id=1, name='series/S01E01.mkv', size=6, season=1, episode=1)
 
+    def test_archive_revision_changes_even_without_new_progress(self):
+        def revision():
+            return vault.dispatch('list', dict(scope=self.key))['archives'][0]['sourceRev']
+        vault.dispatch('source', self.pick)
+        first = revision()
+        vault.dispatch('source', dict(self.pick, id=2, name='series/S01E02.mkv', episode=2))
+        self.assertGreater(revision(), first)
+        self.assertEqual(vault.dispatch('files', dict(hash=self.h))['sourceRev'], revision())
+        self.assertFalse(vault.history(self.h))
+
+    def test_damaged_row_is_quarantined_not_overwritten(self):
+        vault.dispatch('source',self.pick)
+        bad = 'a'*40
+        with closing(sqlite3.connect(vault.DB)) as db,db:
+            db.execute("INSERT INTO saved_sources(torrent,item,name,reusable,manifest,added,removed) "
+                       "VALUES(?,?,?,1,?,1,2)",(bad,self.key,'bad','[{"id":0}]'))
+        rows = vault.dispatch('list',{})['archives']
+        self.assertEqual([r['hash'] for r in rows],[self.h])
+        for route,payload in [('files',dict(hash=bad)),('source',dict(self.pick,hash=bad))]:
+            with self.assertRaisesRegex(vault.Issue,'Повреждена'):
+                vault.dispatch(route,payload)
+        with closing(sqlite3.connect(vault.DB)) as db:
+            self.assertEqual(db.execute('SELECT manifest FROM saved_sources WHERE torrent=?',(bad,)).fetchone()[0],
+                             '[{"id":0}]')
+
+    def test_offline_mirror_never_confirms_removal_or_allows_local_playback(self):
+        vault.add(dict(uri=fixture.uri,key=self.key))
+        self.t.update(magnet_uri=fixture.uri,added_on=123)
+        vault.dispatch('list',{})
+        with patch.object(vault,'q',side_effect=vault.Unavailable('offline')):
+            row,=vault.dispatch('list',{})['archives']
+            self.assertTrue(row['qbtOffline'])
+            detail=vault.dispatch('files',dict(hash=self.h))
+            self.assertTrue(detail['qbtOffline'] and all(not f['url'] for f in detail['files']))
+            item=archives.identity(detail['files'][0])
+            self.assertTrue(vault.dispatch('online',dict(item,hash=self.h,key=self.key,session=2))['proof'])
+            with self.assertRaises(vault.Unavailable):
+                vault.dispatch('resume',dict(hash=self.h))
+        self.assertFalse(archives.find(vault.DB,self.h)['archivedAt'])
+        self.t={}
+        vault.dispatch('list',{})
+        self.assertGreater(archives.find(vault.DB,self.h)['archivedAt'],0)
+
+    def test_unverified_source_is_rechecked_and_unsafe_title_stays_out_of_archive(self):
+        vault.add(dict(uri=fixture.uri,key=self.key))
+        self.t.update(magnet_uri=fixture.uri, name='Test?token=redacted')
+        self.properties={}
+        self.assertFalse(vault.dispatch('files',dict(hash=self.h))['sourceReplay'])
+        self.properties=dict(private=False)
+        self.assertTrue(vault.dispatch('files',dict(hash=self.h))['sourceReplay'])
+        review=vault.dispatch('review', dict(key=self.key,hashes=[self.h]))
+        vault.dispatch('delete',dict(token=review['token'],confirm=True))
+        self.assertNotIn('?token',str(archives.find(vault.DB,self.h)))
+        self.assertTrue(archives.valid_name('Test? (2026)',512))
+
     def test_external_source_does_not_make_a_download_or_invent_progress(self):
         source = lambda d: vault.dispatch('source', d)
         self.assertEqual(source(self.pick), dict(ok=True, files=1))

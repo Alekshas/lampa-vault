@@ -4,7 +4,7 @@ import sqlite3
 import time
 from contextlib import closing
 import re
-from errors import check
+from errors import Issue, check
 
 
 def init(path):
@@ -13,8 +13,15 @@ def init(path):
             torrent TEXT PRIMARY KEY, item TEXT NOT NULL, name TEXT NOT NULL,
             reusable INTEGER NOT NULL, manifest TEXT NOT NULL,
             added INTEGER NOT NULL, removed INTEGER NOT NULL)""")
-        if 'origin' not in {r[1] for r in db.execute('PRAGMA table_info(saved_sources)')}:
+        columns = {r[1] for r in db.execute('PRAGMA table_info(saved_sources)')}
+        if 'origin' not in columns:
             db.execute("ALTER TABLE saved_sources ADD COLUMN origin TEXT NOT NULL DEFAULT 'vault'")
+        if 'version' not in columns:
+            db.execute("ALTER TABLE saved_sources ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+        if 'privacy' not in columns:
+            # A previous denial may mean either private or not yet verified.
+            db.execute("ALTER TABLE saved_sources ADD COLUMN privacy INTEGER")
+            db.execute("UPDATE saved_sources SET privacy=0 WHERE reusable=1")
         db.execute('CREATE INDEX IF NOT EXISTS source_item ON saved_sources(item)')
 
 
@@ -52,16 +59,32 @@ def mirror(path, task, key, videos, previous, public):
     """Keep a shadow while downloading. No DELETE or change to progress."""
     enrich(videos, previous)
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute("""INSERT OR REPLACE INTO saved_sources
-            (torrent,item,name,reusable,manifest,added,removed,origin)
-            VALUES (?,?,?,?,?,?,?, 'qbt')""",
-            (task['hash'], key, task['name'], public, encode(videos), task.get('added_on') or 0,
-             previous['archivedAt'] if previous else 0))
+        store_source(db, task, key, videos, public, previous['archivedAt'] if previous else 0, 'qbt')
+
+
+def display_name(name):
+    # A title is cosmetic. Never rewrite a media path to make it look safe.
+    return name if valid_name(name, 512) else 'Раздача'
+
+
+def store_source(db, task, key, videos, public, removed, origin):
+    check(all(valid_name(f['name'], 4096) for f in videos),
+          'Не удалось безопасно сохранить имена файлов. Проверьте раздачу.')
+    result = db.execute("""INSERT INTO saved_sources
+        (torrent,item,name,reusable,manifest,added,removed,origin,privacy)
+        VALUES (?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(torrent) DO UPDATE SET
+        name=excluded.name, reusable=excluded.reusable, manifest=excluded.manifest,
+        added=excluded.added, removed=excluded.removed, origin=excluded.origin,
+        privacy=excluded.privacy, version=version+1 WHERE item=excluded.item""",
+        (task['hash'], key, display_name(task['name']), public is True, encode(videos),
+         task.get('added_on') or 0, removed, origin, None if public is None else not public))
+    check(result.rowcount == 1, 'Раздача относится к другой карточке')
 
 
 def valid_name(value, limit):
     return (isinstance(value, str) and 0 < len(value) <= limit and value.strip()
-            and not re.search(r'[\x00-\x1f\x7f?\\]|://|magnet:|(?:passkey|token|password|&tr)=|(?:^|/)\.{1,2}(?:/|$)', value, re.I)
+            and not re.search(r'[\x00-\x1f\x7f\\]|://|magnet:|[?&][^\s/]*=|(?:passkey|token|password|&tr)=|(?:^|/)\.{1,2}(?:/|$)', value, re.I)
             and not value.startswith('/'))
 
 
@@ -113,19 +136,21 @@ def native(path, data, incoming, previous):
     manifest = encode([videos[i] for i in sorted(videos)])
     with closing(sqlite3.connect(path)) as db, db:
         if previous:
-            db.execute('UPDATE saved_sources SET manifest=? WHERE torrent=? AND item=?', (manifest,h,key))
+            db.execute('UPDATE saved_sources SET manifest=?,version=version+1 WHERE torrent=? AND item=? AND manifest<>?',
+                       (manifest,h,key,manifest))
         else:
             title = data['title'] if imported else incoming[0]['name'].split('/')[0][:240]
             stamp = data.get('addedOn', now//1000)
             db.execute("""INSERT INTO saved_sources
-                (torrent,item,name,reusable,manifest,added,removed,origin)
-                VALUES (?,?,?,1,?,?,?,'torrserver')""", (h,key,title,manifest,stamp,stamp*1000))
+                (torrent,item,name,reusable,manifest,added,removed,origin,privacy)
+                VALUES (?,?,?,1,?,?,?,'torrserver',0)""", (h,key,title,manifest,stamp,stamp*1000))
     return dict(ok=True, files=len(videos))
 
 
 def decorate(row, source):
     watches = row.pop('_watched', {})
     if source and source['key'] == row['key'] and not row.get('archived'):
+        row['sourceRev'] = source['sourceRev']
         row['sourceSaved'] = True
         row['sourceReplay'] = source['restorable']
     for field in ('files','tracks','extras'):
@@ -161,22 +186,47 @@ def remember(path, key, tasks, public):
         videos = [dict(id=f['id'], name=f['name'], size=f['size'])
                   for f in task['manifest'] if f['video'] and f['size'] > 0]
         if videos:
-            enrich(videos, find(path, task['hash']))
-            records.append((task['hash'], key, task['name'], task['hash'] in public,
-                            encode(videos),
-                            task.get('added_on') or 0, now))
+            previous = find(path, task['hash'])
+            check(not previous or previous['key'] == key, 'Раздача относится к другой карточке')
+            enrich(videos, previous)
+            records.append((task, videos))
     if records:
         with closing(sqlite3.connect(path)) as db, db:
-            db.executemany("""INSERT OR REPLACE INTO saved_sources
-                (torrent,item,name,reusable,manifest,added,removed) VALUES (?,?,?,?,?,?,?)""",
-                records)
+            for task, videos in records:
+                store_source(db, task, key, videos, public.get(task['hash']), now, 'vault')
+
+
+def mark_removed(path, missing):
+    """Only call after a successful, complete qBittorrent inventory."""
+    if not missing:
+        return
+    stamp = time.time_ns() // 1000000
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executemany("""UPDATE saved_sources SET removed=?,version=version+1
+            WHERE torrent=? AND removed=0 AND origin='qbt'""", ((stamp, h) for h in missing))
+
+
+def decode_manifest(raw):
+    rows = json.loads(raw)
+    if not isinstance(rows, list):
+        raise ValueError()
+    seen = set()
+    for f in rows:
+        if (not isinstance(f, dict) or type(f.get('id')) is not int or f['id'] < 0 or f['id'] in seen
+                or type(f.get('size')) is not int or f['size'] <= 0 or not valid_name(f.get('name'), 4096)
+                or f.keys() - {'id','name','size','lastUsed','season','episode'}
+                or ('season' in f) != ('episode' in f)
+                or any(k in f and (type(f[k]) is not int or f[k] < 0) for k in ('lastUsed','season','episode'))):
+            raise ValueError()
+        seen.add(f['id'])
+    return rows
 
 
 def sources(path, *, scope=None, torrent=None):
     if scope == '' or not path.is_file():
         return {}
-    query = 'SELECT torrent,item,name,reusable,added,removed,origin'
-    if scope is None:
+    query = 'SELECT torrent,item,name,reusable,added,removed,origin,version,privacy'
+    if scope is None or torrent is not None:
         query += ',manifest'
     query += ' FROM saved_sources'
     params = ()
@@ -188,10 +238,25 @@ def sources(path, *, scope=None, torrent=None):
         params = (scope,)
     with closing(sqlite3.connect(path)) as db:
         rows = db.execute(query + ' ORDER BY removed DESC, rowid', params).fetchall()
-    return {h: dict(hash=h, key=key, name=name, restorable=bool(reusable), addedOn=added,
-                    archivedAt=removed, torrserverArchive=origin=='torrserver',
-                    videos=json.loads(payload[0]) if payload else [])
-            for h, key, name, reusable, added, removed, origin, *payload in rows}
+    out = {}
+    for h, key, name, reusable, added, removed, origin, version, privacy, *payload in rows:
+        try:
+            videos = decode_manifest(payload[0]) if payload else []
+            if (not isinstance(key,str) or not re.fullmatch(r'ln-(movie|tv)-[0-9]{1,14}',key)
+                    or not isinstance(h,str) or not re.fullmatch('[a-f0-9]{40}',h)
+                    or any(type(n) is not int or n < 0 for n in (added, removed, version))
+                    or origin not in ('vault','qbt','torrserver') or privacy not in (None,0,1)
+                    or reusable not in (0,1)):
+                raise ValueError()
+        except (ValueError,TypeError,RecursionError):
+            if torrent is not None:
+                raise Issue('Повреждена запись раздачи. Проверьте архив Vault.') from None
+            out[h] = dict(damaged=True)
+            continue
+        out[h] = dict(hash=h, key=key, name=display_name(name), restorable=reusable==1 and privacy==0,
+                      addedOn=added, archivedAt=removed, torrserverArchive=origin=='torrserver',
+                      sourceRev=version, unverified=privacy is None, videos=videos)
+    return out
 
 
 def find(path, h):
