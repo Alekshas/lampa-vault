@@ -4,7 +4,7 @@ from contextlib import closing
 from errors import Conflict, check
 
 
-# Change only when the on-disk schema changes, independently of release tags.
+# Raise this for changes that older releases cannot safely open.
 HISTORY_SCHEMA = 3
 
 
@@ -13,7 +13,10 @@ def migration_pending(db):
     if version > HISTORY_SCHEMA:
         raise RuntimeError('History requires a newer Lampa Vault')
     columns = {row[1] for row in db.execute('PRAGMA table_info(saved_sources)')}
-    return version < HISTORY_SCHEMA or bool(columns and not {'origin','privacy','version'} <= columns)
+    # The independent preference table is safe to ignore on a rollback.
+    # Still request a fresh pre-migration snapshot, even on schema 3.
+    preferences = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preferred_sources'").fetchone()
+    return version < HISTORY_SCHEMA or not preferences or bool(columns and not {'origin','privacy','version'} <= columns)
 
 
 def validate_history(db):
@@ -49,6 +52,10 @@ def init_history(path, sync_origin):
         db.execute('CREATE TABLE IF NOT EXISTS imports(id INTEGER PRIMARY KEY)')
         db.execute("""CREATE TABLE IF NOT EXISTS seasons(
             torrent TEXT PRIMARY KEY, number INTEGER NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS preferred_sources(
+            item TEXT NOT NULL, season INTEGER NOT NULL, torrent TEXT NOT NULL, quality TEXT NOT NULL,
+            PRIMARY KEY(item,season))""")
+        db.execute('CREATE INDEX IF NOT EXISTS preferred_by_torrent ON preferred_sources(torrent)')
         # Legacy positions have no date. Never invent one or touch the old rows.
         db.execute("""CREATE TABLE IF NOT EXISTS watch_dates(
             torrent TEXT NOT NULL, file INTEGER NOT NULL, watched INTEGER NOT NULL,
@@ -256,6 +263,12 @@ def home_sync(path, d):
     return result
 
 
+def prefer_source(path, item, season, h, quality):
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('INSERT OR REPLACE INTO preferred_sources(item,season,torrent,quality) VALUES(?,?,?,?)',
+                   (item, season, h, quality))
+
+
 def season_number(path, h):
     if path.is_file():
         with closing(sqlite3.connect(path)) as db:
@@ -283,6 +296,9 @@ def library_metadata(path, hashes, summary=False):
         for offset in range(0, len(keys), 400):
             batch = keys[offset:offset+400]
             where = ' WHERE torrent IN (' + ','.join('?' for _ in batch) + ')'
+            for h, item, season, quality in db.execute(
+                    'SELECT torrent,item,season,quality FROM preferred_sources' + where + ' ORDER BY season', batch):
+                data[h].setdefault('_preferences', {}).setdefault(item, []).append(dict(season=season, quality=quality))
             if summary:
                 for h, rev in db.execute('SELECT torrent,MAX(rev) FROM progress' + where + ' GROUP BY torrent', batch):
                     data[h]['historyRev'] = rev

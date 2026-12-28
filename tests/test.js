@@ -892,6 +892,12 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     rows=[first];poll();assert.equal(tasks.length,1);assert.equal(changes.at(-1)[0],true);
     rows.push(ready);poll();assert.equal(pending.d.hash,ready.hash);
     const addReady=pending.ok;pending=null;addReady(ready);assert.equal(tasks.length,2);
+    const changed={...ready,preferredSeasons:[{season:2,quality:'1080p'}]};
+    rows=[first,changed];poll();assert.equal(pending.d.hash,ready.hash);
+    const refreshSource=pending.ok;pending=null;refreshSource(changed);
+    assert.deepEqual(tasks[1].preferredSeasons,changed.preferredSeasons);
+    assert.deepEqual(changes.at(-1),[true,false]);
+    poll();assert.equal(pending,null);
     assert.equal(testApi.seasonQueue(group,group.items[0].best,'X').items.length,2);
     stop();assert.equal(timer,null);assert.equal(hiddenHandler,null);
     const end=watch([first],()=>true,()=>assert.fail('stale grid repainted'),tv,()=>true);

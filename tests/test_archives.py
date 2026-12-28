@@ -43,6 +43,72 @@ class SavedSourceTest(unittest.TestCase):
         row = vault.dispatch('files', dict(hash=self.h))
         return dict(archive=self.h, pick=True, key=self.key, sourceRev=row['sourceRev'])
 
+    def test_preference_follows_exact_local_source_without_changing_history(self):
+        target = vault.ROOT / self.h / self.first['name']
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(b'123456')
+        self.fs[0]['progress'] = 1
+        data = dict(self.first, hash=self.h, key=self.key, season=2, quality='2160p')
+        before = vault.dispatch('files', dict(hash=self.h))
+        with patch.object(vault, 'TORRSERVER_MODE', 'off'):
+            self.assertEqual(vault.dispatch('prefer', data), dict(ok=True))
+        vault.init_history()
+        expected = [dict(season=2, quality='2160p')]
+        after = vault.dispatch('files', dict(hash=self.h))
+        for field in ('history','historyRev','season','lastWatched','sourceRev'):
+            self.assertEqual(after.get(field), before.get(field))
+        self.assertEqual(after['preferredSeasons'], expected)
+        for query in ({}, dict(scope=self.key)):
+            row, = vault.dispatch('list', query)['items']
+            self.assertEqual(row['preferredSeasons'], expected)
+            self.assertNotIn('_preferences', row)
+        self.assertFalse(any(fields for _, fields in self.calls))
+        self.remove()
+        self.assertEqual(vault.dispatch('files', dict(hash=self.h))['preferredSeasons'], expected)
+        self.assertEqual(vault.history(self.h)['0'], self.point)
+
+    def test_preference_rejects_stale_unavailable_and_hidden_files(self):
+        data = dict(self.first, hash=self.h, key=self.key, season=2, quality='720p')
+        for change in (dict(id=False), dict(size=6.0), dict(size=7), dict(name='other.mkv'), self.second,
+                       dict(id=3, name=self.fs[2]['name']), dict(key='ln-tv-124'), dict(key='ln-movie-123'),
+                       dict(season=True), dict(season=0), dict(season=1000), dict(quality='4K'), dict(quality=[])):
+            with self.subTest(change=change):
+                self.assertRaises(vault.Issue, vault.dispatch, 'prefer', dict(data, **change))
+        with patch.object(vault, 'PREVIEW', True):
+            self.assertRaises(vault.Issue, vault.dispatch, 'prefer', data)
+        with patch.dict(self.t, tags=self.t['tags']+','+vault.PICK):
+            self.assertRaises(vault.Issue, vault.dispatch, 'prefer', data)
+        with patch.dict(self.t, state='stoppedDL'):
+            self.assertRaises(vault.Issue, vault.dispatch, 'prefer', data)
+        with patch.object(self, 'properties', dict(private=True), create=True):
+            self.assertRaises(vault.Issue, vault.dispatch, 'prefer', data)
+        self.assertNotIn('preferredSeasons', vault.dispatch('files', dict(hash=self.h)))
+        self.assertTrue(vault.dispatch('online', self.request)['proof'])
+        self.assertTrue(vault.dispatch('prefer', data)['ok'])
+        release = self.archived_release()
+        vault.dispatch('unlink', dict(hash=self.h, key=self.key, sourceRev=release['sourceRev'], confirm=True, ids=[0]))
+        self.assertRaises(vault.Issue, vault.dispatch, 'prefer', data)
+        self.assertEqual(vault.history(self.h)['0'], self.point)
+
+    def test_preference_upgrade_preserves_existing_snapshot_on_schema_three(self):
+        from start import preserve_history
+        with closing(sqlite3.connect(vault.DB)) as db, db:
+            db.execute('DROP TABLE preferred_sources')
+        preserve_history(vault.DB)
+        preserve_history(vault.DB)
+        vault.init_history()
+        preserve_history(vault.DB)
+        copies = list(vault.DB.parent.glob('*.before-schema-*.sqlite3'))
+        self.assertEqual(len(copies), 2)
+        for copy in copies:
+            self.assertEqual(vault.store.history(copy, self.h)['0'], self.point)
+            with closing(sqlite3.connect(copy)) as db:
+                self.assertTrue(vault.store.migration_pending(db))
+        self.assertEqual(vault.history(self.h)['0'], self.point)
+        with closing(sqlite3.connect(vault.DB)) as db:
+            self.assertFalse(vault.store.migration_pending(db))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 3)
+
     def test_unlink_requires_current_archive_and_never_touches_qbt_or_positions(self):
         release = self.archived_release()
         request = dict(hash=self.h, key=self.key, sourceRev=release['sourceRev'], confirm=True, ids=[0])
@@ -321,6 +387,30 @@ class CaptureTest(unittest.TestCase):
         sync.start()
         self.addCleanup(sync.stop)
         self.pick = dict(hash=self.h, key=self.key, id=1, name='series/S01E01.mkv', size=6, season=1, episode=1)
+
+    def test_preferred_archive_is_unique_per_season_and_survives_offline(self):
+        second = dict(self.pick, name='series/S02E01.mkv', id=2, season=2)
+        other = dict(self.pick, hash='d'*40)
+        for file in (second, self.pick, other):
+            vault.dispatch('source', file)
+
+        def choose(file, quality):
+            vault.dispatch('prefer', dict(hash=file['hash'], key=file['key'], id=file['id']-1,
+                                         name=file['name'], size=6, season=file['season'], quality=quality))
+        choose(second, '1080p')
+        choose(self.pick, '')
+        expected = [dict(season=1, quality=''), dict(season=2, quality='1080p')]
+        self.assertEqual(vault.dispatch('files',dict(hash=self.h))['preferredSeasons'], expected)
+        with patch.object(vault, 'q', side_effect=vault.Unavailable('offline')):
+            choose(other, '720p')
+            self.assertEqual(vault.dispatch('files',dict(hash=self.h))['preferredSeasons'], expected[1:])
+            self.assertEqual(len(vault.dispatch('list',dict(scope=self.key))['archives']), 2)
+        for query in ({}, dict(scope=self.key)):
+            rows = {r['hash']:r for r in vault.dispatch('list',query)['archives']}
+            self.assertEqual(rows[self.h]['preferredSeasons'], expected[1:])
+            self.assertEqual(rows[other['hash']]['preferredSeasons'], [dict(season=1, quality='720p')])
+        self.assertFalse(vault.history(self.h))
+        self.assertFalse(any(fields for _, fields in self.calls))
 
     def test_archive_revision_changes_even_without_new_progress(self):
         def revision():

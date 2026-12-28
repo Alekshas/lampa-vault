@@ -7,6 +7,10 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
     function differs(a,b,fields){
         return fields.some(function(field){return a[field]!==b[field];});
     }
+    function samePreference(a,b){
+        return a.preferredSeasons===b.preferredSeasons ||
+            JSON.stringify(a.preferredSeasons||[])===JSON.stringify(b.preferredSeasons||[]);
+    }
     // Commit only a complete poll. Non-structural updates retain the file
     // objects already referenced by the season tabs and their variants.
     function merge(old,fresh,changes){
@@ -23,12 +27,13 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
             return fresh;
         }
         if(differs(old,fresh,labels))changes.label=true;
-        if(differs(old,fresh,status) || old.historyRev!==fresh.historyRev ||
+        if(differs(old,fresh,status) || !samePreference(old,fresh) || old.historyRev!==fresh.historyRev ||
             (fresh.historyRev===undefined && JSON.stringify(old.history)!==JSON.stringify(fresh.history)))changes.tiles=true;
         labels.concat(status).forEach(function(field){old[field]=fresh[field];});
         old.choice=fresh.choice;old.opened=fresh.opened;
         old.instance=fresh.instance;old.historyRev=fresh.historyRev;old.history=fresh.history;
         old.sourceRev=fresh.sourceRev;
+        old.preferredSeasons=fresh.preferredSeasons;
         old.files.forEach(function(file,i){
             var next=fresh.files[i];
             if(file.progress!==next.progress || !!file.url!==!!next.url || file.online!==next.online || file.lastUsed!==next.lastUsed)changes.tiles=true;
@@ -87,7 +92,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
                 if(row.pick)continue;
                 var old=previous[row.hash];
                 // Do not poll file lists of finished or unchanged failed releases.
-                if(old && old.instance===instance && old.historyRev===row.historyRev &&
+                if(old && old.instance===instance && old.historyRev===row.historyRev && samePreference(old,row) &&
                     old.sourceRev===row.sourceRev && old.qbtOffline===row.qbtOffline && old.addedOn===row.addedOn &&
                     old.state===row.state && old.progress===row.progress && old.size===row.size &&
                     old.name===row.name && old.failure===row.failure && old.selectionStuck===row.selectionStuck &&
@@ -300,11 +305,11 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             next();
         },function(msg){warning=msg;next();});
     }
-    function start(group,v,fresh,fromStart){
-        var q=seasonQueue(group,v,title);
+    function start(group,v,fresh,fromStart,preference){
+        var q=seasonQueue(group,v,title,preference);
         if(!q.selected)return fail('Серия пока недоступна');
         var valid=fresh && q.tasks.every(function(task){return task.instance===v.t.instance;});
-        (valid?playReady:playSelection)(q.selected,q.items,where,v.t,q.files,q.tasks,fromStart || fresh && restart);
+        (valid?playReady:playSelection)(q.selected,q.items,where,v.t,q.files,q.tasks,fromStart || fresh && restart,null,preference);
     }
     function displayGroups(){
         var groups=seasonGroups(tasks);
@@ -748,7 +753,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             ask=box;
             L.Controller.collectionSet(ask.el);askFocus(0);
         }
-        function offerOnline(group,it,v,fromStart,quick){
+        function offerOnline(group,it,v,fromStart,quick,preference){
             if(!alive() || ask || busy || picker || !canStream(v.f))return;
             var f=v.f, t=v.t, p=archivedMoviePoint(t,f,t.history) || saved(t,f);
             var label=tv?group.title+' · '+it.label:it.label;
@@ -771,6 +776,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     if(document.hidden || !document.body.contains(root[0]))return answer(false);
                     close();
                     if(!url){
+                        saveSourceChoice(preference);
                         var ref={hash:t.hash,id:f.id};
                         return openSeasons(key,where,ref,ref,false,null,fromStart);
                     }
@@ -779,7 +785,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     var hint=!fromStart && archivedMoviePoint(t,f,auth.history), history=auth.history;
                     if(hint){history={};history[f.id]=hint;}
                     playReady(entry,[entry],where,{hash:t.hash,history:history},[f],null,fromStart,
-                        {session:session,proof:auth.proof});
+                        {session:session,proof:auth.proof},preference);
                 },function(msg){
                     if(!current())return;
                     answer(false);
@@ -803,10 +809,13 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 });
             });
         }
-        function startVariant(h,id,fromStart,quick){
+        function startVariant(h,id,fromStart,quick,manual){
             withVariant(h,id,function(group,it,v){
-                if(v.f.url){close();start(group,v,false,fromStart);}
-                else if(canStream(v.f))offerOnline(group,it,v,fromStart,quick);
+                var preference=manual && !preview && tv && group.number>0 ?
+                    {manual:true,hash:h,key:v.t.key,season:group.number,quality:videoQuality(v.t,v.f),
+                        id:id,name:v.f.name,size:v.f.size}:null;
+                if(v.f.url){close();start(group,v,false,fromStart,preference);}
+                else if(canStream(v.f))offerOnline(group,it,v,fromStart,quick,preference);
                 else if(savedSource(v.t,v.f))searchFiles();
                 else note(problem(v.t)?recovery(v.t):status(v));
             });
@@ -839,9 +848,9 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     opts.push({icon:vaultIcons.more,title:'Другой источник',stay:true,run:function(render,backTo){
                         render(others.map(function(o){
                             return {icon:o.f.url?vaultIcons.disk:vaultIcons.stream,
-                                    title:sourceName(o.t.name,o.f.name),
-                                    subtitle:[videoQuality(o.t,o.f),volume(o.f.size)].filter(Boolean).join(' · '),run:function(){
-                                    if(alive())startVariant(o.t.hash,o.f.id,false,true);
+                                title:sourceName(o.t.name,o.f.name),
+                                subtitle:[videoQuality(o.t,o.f),volume(o.f.size)].filter(Boolean).join(' · '),run:function(){
+                                    if(alive())startVariant(o.t.hash,o.f.id,false,true,true);
                                 }};
                         }),0,function(render){render(opts,backTo);});
                     }});

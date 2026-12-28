@@ -7,7 +7,7 @@ function endpoint(route,data,done){
     events.push({route,...structuredClone(data)});
     if(route==='add')return done({hash,pick:true,selection:'fixture'});
     if(route==='files')return done(metadata);
-    if(route==='discard'||route==='choose')return done({ok:true});
+    if(route==='discard'||route==='choose'||route==='prefer')return done({ok:true});
     assert.fail('Unexpected endpoint '+route);
 }
 vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'),`
@@ -15,7 +15,7 @@ vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'),`
     customServer='http://torrserver.invalid';
     call=endpoint;
     refresh=function(){};
-    expose({seasonGroups,groupRows,summary,continuation,watchTracks,restoreFile,prepareArchive,seasonQueue,videoQuality});
+    expose({seasonGroups,groupRows,summary,continuation,watchTracks,restoreFile,prepareArchive,seasonQueue,videoQuality,saveSourceChoice});
 `,true),{window:{},location:{protocol:'http:',host:'vault.invalid'},endpoint,expose:x=>api=x,setTimeout,clearTimeout});
 
 const file=(id,name)=>({id,name,video:true,priority:1,archived:true,online:true,size:1200,url:'',progress:0});
@@ -167,4 +167,49 @@ console.log('Saved sources, partial restore, exact selection, cancellation and g
     assert.equal(api.continuation(rows).hash,a.hash);
     assert.equal(best()[0].items[1].best.t,a);
     console.log('Season preference, explicit playlist choice, missing variant and exact progress OK');
+}
+
+{
+    const make=(hash,quality)=>({hash,key,history:{},files:['01E01','01E02','01E03','01E04','02E01'].map((num,id)=>({
+        id,name:'S'+num+'.'+quality+'.mkv',size:1200,video:true,priority:1,url:'/file/'+hash+'/'+id
+    }))});
+    const a=make('a','1080p'), b=make('b','2160p'), c=make('c','2160p');
+    a.history[0]={rev:11,percent:100,time:1372};
+    b.files[0].priority=0;
+    a.files[1].lastUsed=200;
+    b.files[1].lastUsed=100;
+    const rows=[a,b,c], first=()=>api.seasonGroups(rows)[0];
+    rows.forEach(t=>t.watch=api.summary(t,true));
+    const choice={key,hash:b.hash,id:1,name:b.files[1].name,size:1200,season:1,quality:'2160p'};
+    const before=first();
+    assert.equal(before.items[1].best.t,a);
+    const manual={...choice,manual:true};
+    const play=api.seasonQueue(before,before.items[1].variants[1],'Demo',manual);
+    assert.equal(play.tasks.at(-1),b);
+    events.length=0;
+    api.saveSourceChoice(null);
+    assert.equal(events.length,0);
+    api.saveSourceChoice(manual);
+    assert.deepEqual(events,[{route:'prefer',...choice}]);
+    b.preferredSeasons=[{season:1,quality:'2160p'}];
+    assert.equal(api.continuation(rows).hash,b.hash);
+    assert.equal(first().items[1].best.t,b);
+    assert.equal(api.seasonGroups(rows)[1].items[0].best.t,a);
+    assert.equal(api.seasonGroups([c,b,a])[0].items[1].best.t,b);
+    b.files[1].url='';
+    b.files[1].online=true;
+    assert.equal(first().items[1].best.t,c);
+    c.files[1].priority=0;
+    assert.equal(api.continuation(rows).hash,a.hash);
+    const fallback=first();
+    assert.equal(fallback.items[1].best.t,a);
+    assert.equal(api.seasonQueue(fallback,fallback.items[1].best,'Demo').tasks.at(-1),b);
+    b.files[1].url='/ready';
+    assert.equal(first().items[1].best.t,b);
+    a.history[1]={rev:12,percent:22,time:495};
+    assert.equal(api.continuation(rows).hash,a.hash);
+    assert.equal(first().items[1].best.t,a);
+    assert.equal(first().items[2].best.t,b);
+    assert.deepEqual(b.history,{});
+    console.log('Manual season source, quality fallback, local readiness and isolated timecodes OK');
 }

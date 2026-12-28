@@ -448,9 +448,17 @@ function useSmb(t){
 function destination(t){
     return useSmb(t)?'На Zidoo':'Здесь';
 }
+// Only an explicit alternate-source launch sets a preference. History remains file-specific.
+function saveSourceChoice(choice){
+    if(!choice)return;
+    call('prefer',{hash:choice.hash,key:choice.key,season:choice.season,quality:choice.quality,
+        id:choice.id,name:choice.name,size:choice.size},function(){refresh();},function(){
+        note('Не удалось запомнить источник сезона');
+    });
+}
 // Revalidate the queue immediately before launch, including SMB. A restart
 // invalidates all signed URLs, but never changes which file the user chose.
-function playSelection(item,playlist,where,t,files,owners,restart,current){
+function playSelection(item,playlist,where,t,files,owners,restart,current,preference){
     current=current || beginOpening();
     var changed='Список изменился. Откройте его заново.';
     function fail(msg){if(current()){back(where);note(msg);}}
@@ -467,7 +475,7 @@ function playSelection(item,playlist,where,t,files,owners,restart,current){
         }))return fail(changed);
         function launch(){
             if(!current())return;
-            if(next===stale.length)return playReady(item,playlist,where,t,files,owners,restart);
+            if(next===stale.length)return playReady(item,playlist,where,t,files,owners,restart,null,preference);
             var task=stale[next++];
             call('files',{hash:task.hash},function(fresh){
                 if(!current())return;
@@ -516,7 +524,7 @@ function replayFlags(t,files,owners){
         return finished(own) || finished(points[identity(task,f)] || {});
     });
 }
-function playReady(item,playlist,where,t,files,owners,restart,online){
+function playReady(item,playlist,where,t,files,owners,restart,online,preference){
     openingSeries++;
     var index=playlist.indexOf(item), owner=owners?owners[index]:t;
     var replays=replayFlags(t,files,owners);
@@ -529,6 +537,7 @@ function playReady(item,playlist,where,t,files,owners,restart,online){
         note('Открываю на Zidoo по SMB…');
         call('zidoo',{url:files[index].url,restart:restart || undefined,replay:replays[index] || undefined},function(){
             smbBusy=false;
+            saveSourceChoice(preference);
         },function(msg){
             smbBusy=smbStarted=false;
             note(msg);
@@ -563,6 +572,7 @@ function playReady(item,playlist,where,t,files,owners,restart,online){
     activePlay=play;
     rememberAndroid(play);
     trace(play,'launch');
+    saveSourceChoice(preference);
     L.Player.play(launch);
     if(L.Player.playlist)L.Player.playlist(playlist);
 }

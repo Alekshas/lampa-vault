@@ -747,6 +747,12 @@ def public_btih(t):
     return isinstance(v1, str) and v1.lower() == h
 
 
+def check_streamable(t, f, key):
+    check(online_candidate(t, f, key) or (online_enabled() and is_saved_extra(t, f)),
+          'Состояние загрузки изменилось. Проверьте серию.')
+    check(public_btih(t), 'Для этой раздачи просмотр через TorrServer недоступен.')
+
+
 def online(t, d, archived_file=None):
     h, i = t['hash'], d.get('id')
     playback_tag(d)
@@ -760,9 +766,7 @@ def online(t, d, archived_file=None):
     else:
         if playable(t, f):
             return dict(ready=True)
-        check(online_candidate(t, f, key) or (online_enabled() and is_saved_extra(t, f)),
-              'Состояние загрузки изменилось. Проверьте серию.')
-        check(public_btih(t), 'Для этой раздачи просмотр через TorrServer недоступен.')
+        check_streamable(t, f, key)
     return dict(link='magnet:?xt=urn:btih:' + h, proof=online_ticket(key, h, f, d['session']),
                 history=history(h))
 
@@ -772,6 +776,29 @@ def is_saved_extra(t, f):
         return False
     src = archives.find(DB, t['hash'])
     return (f['index'], f['name'], f['size']) in saved_extras(src,snapshot(t)['key'])
+
+
+def prefer_source(t, d):
+    # Episode parsing belongs to the client. Verify the same file can still be
+    # played here, without issuing a new stream grant or recording a view.
+    check(set(d) == {'hash','key','season','quality','id','name','size'})
+    h, key, season, quality = d['hash'], d['key'], d['season'], d['quality']
+    check(isinstance(key, str) and re.fullmatch('ln-tv-[1-9][0-9]{0,13}', key))
+    check(type(season) is int and 1 <= season <= 999)
+    check(quality in ('','480p','576p','720p','1080p','1440p','2160p','4320p'))
+    check(type(d['id']) is int and d['id'] >= 0 and type(d['size']) is int and d['size'] > 0)
+    if t:
+        check(PICK not in flags(t) and card_key(t) == key, CHANGED)
+        f = next((f for f in checked_files(t) if f['index'] == d['id']), None)
+        check(f and video(f) and f['name'] == d['name'] and f['size'] == d['size'], CHANGED)
+        if not playable(t, f):
+            check_streamable(t, f, key)
+    else:
+        source = archives.find(DB, h)
+        check(source and source['key'] == key and source['restorable'] and online_enabled()
+              and archives.same_file(source, d['name'], d['size'], d['id']) and video(d), CHANGED)
+    store.prefer_source(DB, key, season, h, quality)
+    return dict(ok=True)
 
 
 def init_history():
@@ -791,6 +818,17 @@ def season_number(h):
 
 def library_metadata(hashes, summary=False):
     return store.library_metadata(DB, hashes, summary)
+
+
+def card_metadata(row, metadata=None):
+    # A hash can be retagged in qBittorrent. Never project preferences from a
+    # different title onto that hash, including in scoped list responses.
+    h = row['hash']
+    data = dict((metadata if metadata is not None else library_metadata([h]))[h])
+    choices = data.pop('_preferences', {}).get(row['key'])
+    if choices:
+        data['preferredSeasons'] = choices
+    return data
 
 
 def playback_tag(d):
@@ -1123,7 +1161,7 @@ def with_counts(t, metadata=None, source=None):
     h = t['hash']
     if source and (source.get('damaged') or source['key'] != data['key']):
         return dict(data, failure='binding', history={}, historyRev=0)
-    data.update((metadata if metadata is not None else library_metadata([h]))[h])
+    data.update(card_metadata(data, metadata))
     if PICK in flags(t) or t['state'] in ('metaDL','forcedMetaDL','allocating','checkingResumeData'):
         data.update(history={}, historyRev=0)
         return archives.decorate(data,source)
@@ -1354,7 +1392,7 @@ def confirmed_delete(d):
 
 # A mutation may partly succeed even when its HTTP response is lost.
 # Increment under LOCK before the first write to invalidate in-flight reads.
-CATALOG_WRITES = {'source','cancel','add','choose','resume','discard','delete','season','unlink'}
+CATALOG_WRITES = {'source','cancel','add','choose','resume','discard','delete','season','unlink','prefer'}
 catalog_revision = 0
 
 
@@ -1414,11 +1452,11 @@ def list_catalog(d):
                 rows = [row for row in rows if (row['key'] or 'hash-'+row['hash']) == scope]
                 metadata = library_metadata({row['hash'] for row in rows} | saved, summary=True)
                 for row in rows:
-                    row.update(metadata[row['hash']])
+                    row.update(card_metadata(row, metadata))
                     src = sources.get(row['hash'])
                     if src and not src.get('damaged'):
                         row['sourceRev'] = src['sourceRev']
-            historical = [archives.row(src, metadata[h], enabled=not PREVIEW, online=online_enabled())
+            historical = [archives.row(src, card_metadata(src, metadata), enabled=not PREVIEW, online=online_enabled())
                           for h, src in sources.items() if h in saved]
             result = dict(items=rows, archives=historical, free=disk_free(), pendingBytes=pending, instance=INSTANCE)
             if scope == '':
@@ -1434,8 +1472,8 @@ def offline_archive(scope):
     saved = {h:s for h,s in archives.sources(DB, scope=scope).items()
              if not s.get('damaged') and s['hidden'] != '*'}
     metadata = library_metadata(saved, summary=scope is not None)
-    rows = [dict(archives.row(s, metadata[h], enabled=not PREVIEW, online=online_enabled()),qbtOffline=True)
-            for h,s in saved.items()]
+    rows = [dict(archives.row(s, card_metadata(s, metadata), enabled=not PREVIEW, online=online_enabled()),qbtOffline=True)
+            for s in saved.values()]
     return dict(items=[], archives=rows, qbtOffline=True, free=None, pendingBytes=0, instance=INSTANCE)
 
 PREVIEW_ROUTES={'list','files','progress','playback','season','zidoo','status'}
@@ -1451,7 +1489,7 @@ def archived_request(source, route, d):
     finishing = route == 'progress' and isinstance(d.get('report'),dict) and 'online' in d['report']
     check(finishing or source['hidden'] != '*', 'Раздача больше не привязана к карточке.')
     if route == 'files':
-        return dict(archives.row(source, library_metadata([h])[h], enabled=not PREVIEW,
+        return dict(archives.row(source, card_metadata(source), enabled=not PREVIEW,
                                  online=online_enabled(), details=True), instance=INSTANCE)
     i = d.get('id')
     check(type(i) is int)
@@ -1495,10 +1533,12 @@ def dispatch(route, d):
     try:
         t = get(h)
     except Unavailable:
-        if route not in ('files','online','progress') or d.get('selection'):
+        if route not in ('files','online','progress','prefer') or d.get('selection'):
             raise
         offline = True
         t = None
+    if route == 'prefer':
+        return prefer_source(t, d)
     if route == 'unlink':
         check(not t, 'Раздача уже добавлена в qBittorrent. Список изменился.')
         return archives.unlink(DB, archives.find(DB,h), d)
@@ -1586,7 +1626,7 @@ def dispatch(route, d):
         # A waiting picker needs only the live state, not the library database.
         if t['state'] not in ('stoppedDL','pausedDL'):
             return dict(data, files=[], historyRev=0)
-    data.update(library_metadata([h])[h])
+    data.update(card_metadata(data))
     data['files'] = []
     source = None
     if t['state'] not in ('metaDL','forcedMetaDL','allocating','checkingResumeData') and (

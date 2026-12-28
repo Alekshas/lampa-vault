@@ -110,7 +110,22 @@ function groupRows(group,col){
 function rememberRelease(seasons,n,t,f){
     if(n<=0)return;
     var p=saved(t,f), previous=seasons[n];
+    if(previous && previous.manual)return;
+    if(t.preferredSeasons){
+        var choice=t.preferredSeasons.find(function(c){return c.season===n;});
+        if(choice){
+            seasons[n]={hash:t.hash,quality:choice.quality,manual:true};
+            return;
+        }
+    }
     if(p.time>0 && (!previous || p.rev>previous.rev))seasons[n]={hash:t.hash,rev:p.rev};
+}
+function sourceRank(v,preferred){
+    var same=preferred.hash===v.t.hash;
+    if(!preferred.quality)return same?2:0;
+    var quality=videoQuality(v.t,v.f);
+    if(quality===preferred.quality)return same?3:2;
+    return same?1:0;
 }
 // Stay on a ready local file. Preserve an episode's own point before applying
 // the season preference: encodes can have different cuts or opening credits.
@@ -120,6 +135,11 @@ function preferredSource(a,v,preferred){
     if(local!==other)return other?v:a;
     if(!local && !!a.f.online!==!!v.f.online)return v.f.online?v:a;
     var ap=saved(a.t,a.f), vp=saved(v.t,v.f);
+    if(preferred && preferred.manual){
+        if((started(ap) || started(vp)) && ap.rev!==vp.rev)return vp.rev>ap.rev?v:a;
+        var rank=sourceRank(v,preferred)-sourceRank(a,preferred);
+        if(rank)return rank>0?v:a;
+    }
     var recent=(v.f.lastUsed||0)-(a.f.lastUsed||0);
     if(recent && a.f.lastUsed && v.f.lastUsed)return recent>0?v:a;
     if(!recent && savedSource(a.t,a.f)!==savedSource(v.t,v.f))return savedSource(v.t,v.f)?a:v;
@@ -139,21 +159,27 @@ function updateVariants(g){
     g.items.forEach(function(item){
         item.variants.forEach(function(v){rememberRelease(seasons,g.number,v.t,v.f);});
     });
+    g.preferred=seasons[g.number];
     g.items.forEach(function(item){
         if(!item.variants.length)return;
-        item.best=item.variants.reduce(function(a,v){return preferredSource(a,v,seasons[g.number]);});
+        item.best=item.variants.reduce(function(a,v){return preferredSource(a,v,g.preferred);});
         if(item.best.f.url)g.ready++;
     });
 }
-function seasonQueue(g,choice,title){
+function seasonQueue(g,choice,title,preference){
     var items=[],files=[],tasks=[],selected;
     var otherSeries=g.number<0 && (choice.t.key||'').indexOf('ln-tv-')===0;
     g.items.some(function(it){
         if(!it.best)return;
         var v=it.variants.indexOf(choice)>=0?choice:it.best;
         if(g.number>0 && selected && !started(saved(v.t,v.f))){
-            var same=it.variants.find(function(alt){return alt.t.hash===choice.t.hash && alt.f.url;});
-            if(same)v=same;
+            if(preference){
+                // The playlist is built before the new choice reaches the server.
+                v=it.variants.reduce(function(a,b){return preferredSource(a,b,preference);});
+            }else if(!g.preferred || !g.preferred.manual){
+                var same=it.variants.find(function(alt){return alt.t.hash===choice.t.hash && alt.f.url;});
+                if(same)v=same;
+            }
         }
         if(g.number<0 && v!==choice){
             if(!otherSeries || !selected || v.t!==choice.t || finished(saved(v.t,v.f)))return;
