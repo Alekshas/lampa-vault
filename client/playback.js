@@ -104,7 +104,7 @@ function rememberAndroid(play){
         if(receive)entries.push(receive.entry);
     });
     if(!entries.length)return;
-    play.resume={session:play.id,entries:entries};
+    play.resume={session:play.id,entries:entries,started:play.started};
     if(play.proof)play.resume.online=play.proof;
     saveReturn(play.resume);
 }
@@ -121,6 +121,7 @@ function recoverAndroid(){
         var p=readTimelinePoint(hash,entry.profile);
         if(!p || samePoint(p,entry.point) || (entry.ignored && samePoint(p,entry.ignored)))return;
         var report={session:savedPlay.session,source:'view',episode:entry.episode,retry:true};
+        if(savedPlay.started){report.started=savedPlay.started;report.seq=(entry.seq||0)+1;}
         if(savedPlay.online)report.online=savedPlay.online;
         deferred.push({hash:entry.hash,id:entry.id,rev:entry.rev,action:'save',report:report,
             time:p.time,duration:p.duration,percent:p.percent});
@@ -154,7 +155,7 @@ function persistProgress(){
 }
 function stageProgress(job){
     var t=job.task,f=job.file,p=job.point,r=job.report;
-    var report={session:r.session,source:r.source,episode:r.episode,retry:true};
+    var report={session:r.session,source:r.source,episode:r.episode,retry:true,started:r.started,seq:r.seq};
     if(r.online)report.online=r.online;
     var d={hash:t.hash,id:f.id,rev:saved(t,f).rev,action:'save',report:report,
         time:p.time,duration:p.duration,percent:p.percent};
@@ -201,6 +202,7 @@ function flushPlay(play){
         liveWrites--;
         if(activePlay===play && play.resume && job.entry){
             job.entry.rev=result.rev;
+            job.entry.seq=job.report.seq;
             job.entry.point=job.point;
             saveReturn(play.resume);
         }
@@ -218,6 +220,7 @@ function flushPlay(play){
     },job.report);
 }
 function playbackTimeline(t,f,play,episode,restart){
+    if(!play.started)play.started=Date.now();
     var tl;
     try{tl=syncTimeline(t,f,restart);}catch(e){note('Не удалось прочитать таймкод Lampa');}
     if(!tl)return;
@@ -240,7 +243,7 @@ function playbackTimeline(t,f,play,episode,restart){
         // Supersede only a waiting checkpoint of the same file. Keep episode boundaries.
         var tail=play.queue[play.queue.length-1];
         if(tail && tail.task.hash===t.hash && tail.file.id===f.id)play.queue.pop();
-        var report={session:play.id,source:source,episode:episode};
+        var report={session:play.id,source:source,episode:episode,started:play.started,seq:play.updates};
         // A recovered point has no reliable exit time. Require its original revision.
         if(source==='view')report.retry=true;
         if(play.proof)report.online=play.proof;

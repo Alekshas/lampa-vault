@@ -88,6 +88,24 @@ class SavedSourceTest(unittest.TestCase):
             vault.dispatch('progress', data)
         self.assertTrue(all(fields is None for method, fields in self.calls))
 
+    def test_stream_return_after_restart_requires_current_identity_and_revision(self):
+        self.remove()
+        grant = vault.dispatch('online', self.request)
+        data = dict(hash=self.h,id=0,action='save',rev=self.point['rev'],time=900,duration=1440,
+                    percent=62,report=dict(source='timeline',session=39,online=grant['proof']))
+        with patch.object(vault,'KEY',b'restarted'):
+            vault.init_history()
+            saved = vault.dispatch('progress',data)
+            self.assertEqual(saved['time'],900)
+            with self.assertRaises(vault.Issue):
+                vault.dispatch('progress',dict(data,time=640))
+            with self.assertRaises(vault.Issue):
+                vault.dispatch('progress',dict(data,id=2,rev=0))
+            with closing(sqlite3.connect(vault.DB)) as db,db:
+                db.execute('UPDATE stream_grants SET expires=0')
+            with self.assertRaises(vault.Issue):
+                vault.dispatch('progress',dict(data,rev=saved['rev'],time=950))
+
     def test_private_or_unknown_sources_are_history_only(self):
         for props in (dict(private=True), dict(is_private=True), dict(private=False, is_private=True), {}):
             with self.subTest(props=props), patch.object(self, 'properties', props, create=True):

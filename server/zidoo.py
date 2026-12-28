@@ -65,6 +65,7 @@ class Tracker:
         self.key = key
         self.paused_rev = None
         self.rev = old.get('rev', 0)
+        self.active_rev = self.rev
         self.last = None
         self.name = path[len(self.smb_root+'/'+key[0]+'/'):] if path.startswith('/mnt/smb/') else None
 
@@ -74,11 +75,14 @@ class Tracker:
         h, i = self.key
         seconds, duration = self.last
         rev, state = self.checkpoint(h, i, self.last, self.rev, self.paused_rev, final)
+        # A concurrent player may already own the latest checkpoint. Remember
+        # the revision observed while *playing*, not the one found at pause.
+        self.active_rev = rev
         if state:
             return state
         saved = self.save(h, dict(id=i, rev=rev, time=seconds, duration=duration,
                                 percent=0, action='save'), self.name)
-        self.rev = saved['rev']
+        self.active_rev = self.rev = saved['rev']
         return 'tracking'
 
     def finish(self):
@@ -100,16 +104,15 @@ class Tracker:
         with self.lock:
             if self.key is None:
                 self.begin(key,path,self.history(key[0]).get(str(key[1]), {}))
-            if self.smb and not playing and self.last and self.paused_rev is None:
+            if not playing and self.last and self.paused_rev is None:
                 # A pause discovered at startup has no preceding live sample.
                 # Never save that stale picture over a different player's exit.
-                rev = self.history(key[0]).get(str(key[1]), {}).get('rev',0)
-                if (rev == self.rev and seconds >= 5 and duration == self.last[1]
+                if (self.smb and self.active_rev == self.rev and seconds >= 5 and duration == self.last[1]
+                        and self.history(key[0]).get(str(key[1]), {}).get('rev',0) == self.rev
                         and data['video'].get('status') == 0):
                     self.last = (seconds,duration)
                     self.store()
-                    rev = self.rev
-                self.paused_rev = rev
+                self.paused_rev = self.active_rev
             if not playing or seconds < 5:
                 return 'waiting'
             self.paused_rev = None

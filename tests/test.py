@@ -1059,6 +1059,40 @@ class Test(unittest.TestCase):
         return dict(hash=h,id=0,rev=rev,action='save',time=seconds,percent=1,duration=1370,
                     report=dict(source=source,session=session,episode=1))
 
+    def test_pause_after_other_viewer_and_progress_after_resume(self):
+        http,(smb,_,_) = self.smb_fixture()
+        for path in (http[0],smb):
+            track = b.new_tracker()
+            track.observe(self.point(path,currentPosition=498000))
+            d = self.player_return(643,b.history(h)['0']['rev'])
+            with patch.object(b,'ACTIVE_TRACKER',track),patch.object(b,'zidoo_status',side_effect=TimeoutError):
+                b.sync_before_return(d)
+                latest = b.dispatch('progress',d)
+            track.observe(self.point(path,status=0,currentPosition=503000))
+            track.observe(dict(status=806))
+            self.assertEqual(b.history(h)['0'],latest)
+            track.observe(self.point(path,currentPosition=309000))
+            self.assertEqual(b.history(h)['0']['time'],309)
+
+    def test_lost_ack_extends_only_the_same_uninterrupted_session(self):
+        self.zidoo_files()
+        def send(seq,seconds,rev=0,session=31):
+            d = self.player_return(seconds,rev,session=session)
+            d['report'].update(seq=seq,started=12345,retry=seq>1)
+            return b.dispatch('progress',d)
+        first = send(1,105)
+        b.init_history()
+        second = send(2,112)
+        self.assertGreater(second['rev'],first['rev'])
+        self.assertEqual(send(2,112),second)
+        self.assertRaises(b.Issue,send,1,105)
+        self.assertRaises(b.Issue,send,3,118,0,45)
+        other = send(1,51,second['rev'],45)
+        self.assertRaises(b.Issue,send,3,118,second['rev'])
+        manual = b.dispatch('progress',dict(hash=h,id=0,rev=other['rev'],action='reset',time=0,percent=0,duration=0))
+        self.assertRaises(b.Issue,send,2,118,other['rev'],45)
+        self.assertEqual(b.history(h)['0'],manual)
+
     def test_return_after_zidoo_exit_wins_even_if_shorter(self):
         _, (a,_,_)=self.smb_fixture()
         track=b.new_tracker()

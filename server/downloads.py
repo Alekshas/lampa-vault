@@ -508,10 +508,16 @@ def online_candidate(t, f, key):
             and video(f) and f['priority'] > 0 and f['size'] > 0 and 0 <= f['progress'] < 1)
 
 
-def online_ticket(h, f, session):
+def stream_identity(key, h, f, session):
+    return json.dumps(['online', key, h, f['index'], f['name'], f['size'], session]).encode()
+
+
+def online_ticket(key, h, f, session):
     # This proof only authorizes timeline reports. It cannot open /play or SMB.
-    payload = json.dumps(['online', h, f['index'], f['name'], f['size'], session])
-    return hmac.digest(KEY, payload.encode(), 'sha256').hex()
+    identity = stream_identity(key, h, f, session)
+    proof = hmac.digest(KEY, identity, 'sha256')
+    store.remember_stream(DB, hashlib.sha256(proof + identity).digest())
+    return proof.hex()
 
 
 def public_btih(t):
@@ -544,7 +550,7 @@ def online(t, d, archived_file=None):
         check(online_candidate(t, f, key) or (online_enabled() and is_saved_extra(t, f)),
               'Состояние загрузки изменилось. Проверьте серию.')
         check(public_btih(t), 'Для этой раздачи просмотр через TorrServer недоступен.')
-    return dict(link='magnet:?xt=urn:btih:' + h, proof=online_ticket(h, f, d['session']),
+    return dict(link='magnet:?xt=urn:btih:' + h, proof=online_ticket(key, h, f, d['session']),
                 history=history(h))
 
 
@@ -608,10 +614,18 @@ def progress(t, d, *, zidoo=False, expected_name=None, archived_file=None):
     saved = bool(archived_file) or (f and is_saved_extra(t, f))
     if report is not None and 'online' in report:
         proof = report['online']
-        check(not PREVIEW and f and video(f) and (saved or f['priority'] > 0)
-              and isinstance(proof, str) and re.fullmatch('[a-f0-9]{64}', proof)
-              and hmac.compare_digest(proof, online_ticket(h, f, report['session'])),
+        check(online_enabled() and f and video(f) and (saved or f['priority'] > 0)
+              and (not archived_file or t['restorable'])
+              and isinstance(proof, str) and re.fullmatch('[a-f0-9]{64}', proof),
               'Сеанс TorrServer больше недоступен')
+        key = t['key'] if archived_file else snapshot(t)['key']
+        identity = stream_identity(key, h, f, report['session'])
+        token = bytes.fromhex(proof)
+        check(store.valid_stream(DB, hashlib.sha256(token + identity).digest()),
+              'Сеанс TorrServer больше недоступен')
+        if not hmac.compare_digest(token, hmac.digest(KEY, identity, 'sha256')):
+            # A grant issued before restart must never beat another device's exit.
+            report = dict(report, retry=True)
         tag += ' via=torrserver'
     elif saved:
         check(not zidoo and report is None and d.get('action') in ('done','reset'),

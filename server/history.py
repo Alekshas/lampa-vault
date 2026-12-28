@@ -53,6 +53,13 @@ def init_history(path, sync_origin):
         db.execute("""CREATE TABLE IF NOT EXISTS watch_dates(
             torrent TEXT NOT NULL, file INTEGER NOT NULL, watched INTEGER NOT NULL,
             PRIMARY KEY(torrent,file))""")
+        # Only the last accepted write can extend an unacknowledged chain.
+        db.execute("""CREATE TABLE IF NOT EXISTS playback_receipts(
+            torrent TEXT NOT NULL, file INTEGER NOT NULL, rev INTEGER NOT NULL,
+            session INTEGER NOT NULL, started INTEGER NOT NULL, seq INTEGER NOT NULL, base INTEGER NOT NULL,
+            PRIMARY KEY(torrent,file))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS stream_grants(
+            fingerprint BLOB PRIMARY KEY, expires INTEGER NOT NULL)""")
         if sync_origin:
             db.execute("""CREATE TABLE IF NOT EXISTS home_sync(
                 rev INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL UNIQUE,
@@ -70,6 +77,20 @@ def init_history(path, sync_origin):
                     db.execute('UPDATE OR IGNORE home_sync SET item=? WHERE item=?', (item+':'+media,item))
         db.execute('PRAGMA user_version = %d' % HISTORY_SCHEMA)
 
+
+def remember_stream(path, fingerprint):
+    # Persist only a digest. A grant is bound to the exact file and playback
+    # session and has no authority to open streams or change the download.
+    now = int(time.time())
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('DELETE FROM stream_grants WHERE expires<=?', (now,))
+        db.execute('INSERT OR REPLACE INTO stream_grants VALUES(?,?)', (fingerprint, now+7*86400))
+
+
+def valid_stream(path, fingerprint):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute('SELECT 1 FROM stream_grants WHERE fingerprint=? AND expires>?',
+                          (fingerprint, int(time.time()))).fetchone() is not None
 
 # One local Lampa profile. This table never addresses qBittorrent files or
 # modifies their playback history. A NULL payload remembers a removed bookmark.
@@ -288,18 +309,37 @@ def save(path, h, i, rev, d, report, zidoo, tag):
             check(rev==0)
         if length and s:
             pct = max(1,round(100*s/length)) if pct!=100 else 100
+    seq = report and report.get('seq')
+    if seq is not None:
+        check(type(seq) is int and 0<seq<2**53 and type(report.get('started')) is int
+              and 0<report['started']<2**53)
     # Android reports the final time on return. Another player's newer
     # checkpoint must not discard this exit, even if the viewer rewound.
     with closing(sqlite3.connect(path)) as db, db:
         db.execute('BEGIN IMMEDIATE')
-        old = db.execute('SELECT rev FROM progress WHERE torrent=? AND file=?',(h,i)).fetchone()
+        old = db.execute('SELECT rev,seconds,duration,percent FROM progress WHERE torrent=? AND file=?',
+                         (h,i)).fetchone()
         current = old[0] if old else 0
-        # A replay after a disconnect might predate another player's exit or
-        # repeat a committed request whose response was lost.
-        if current!=rev and not (report is not None and not report.get('retry') and manual_revision(db,h,i)<=rev<current):
+        chain = None
+        if seq is not None:
+            chain = db.execute('SELECT seq,base FROM playback_receipts WHERE torrent=? AND file=? '
+                               'AND rev=? AND session=? AND started=?',
+                               (h,i,current,report['session'],report['started'])).fetchone()
+            if chain and seq <= chain[0]:
+                if seq == chain[0] and old[1:] == (s,length,pct):
+                    return dict(rev=current,time=s,duration=length,percent=pct)
+                raise Conflict('Позиция уже изменена.')
+        # A newer seek may be in the local queue before the previous ACK.
+        # Extend that exact chain only while its head is still authoritative.
+        live = report is not None and not report.get('retry')
+        follows = chain and rev >= chain[1]
+        if current!=rev and not ((live or follows) and manual_revision(db,h,i)<=rev<current):
             raise Conflict('Прогресс изменился на другом устройстве. Откройте список заново.')
         new = db.execute('INSERT OR REPLACE INTO progress(torrent,file,seconds,duration,percent) VALUES(?,?,?,?,?)',
                          (h,i,s,length,pct)).lastrowid
+        if seq is not None:
+            db.execute('INSERT OR REPLACE INTO playback_receipts VALUES(?,?,?,?,?,?,?)',
+                       (h,i,new,report['session'],report['started'],seq,chain[1] if chain else current))
         if d['action']=='reset':
             db.execute('DELETE FROM watch_dates WHERE torrent=? AND file=?',(h,i))
         elif d['action']!='import':
