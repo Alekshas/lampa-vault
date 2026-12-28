@@ -69,7 +69,7 @@ function vaultDate(stamp){
 }
 function vaultLabel(e,tab,poster){
     var rows=e.rows, news=notices[e.key], status=shortStatus(rows);
-    var mark='', text='', tone='', amount, total, pctDone;
+    var mark='', text='', tone='', amount, total, pctDone, position;
     var year=vaultYear(e.card||poster||{})||'';
     if(tab===vaultWatching || tab===vaultAll)
         mark=e.quick && e.quick.action==='search'?'search':e.stream?'stream':'';
@@ -88,6 +88,8 @@ function vaultLabel(e,tab,poster){
         text=vaultDate(e.lastWatched);
     }else if(e.watching && e.caption){
         text=tab===vaultWatching && e.caption==='Смотрю'?'':e.caption;
+        if(e.quick && e.quick.poster)position=e.quick.poster;
+        else if(!e.quick && e.progress && e.caption!=='Смотрю')position={text:text,percent:e.progress.percent};
     }else if(news){
         text=news.label;tone='fresh';
     }else if(e.later && vaultCanWait(e)){
@@ -98,23 +100,50 @@ function vaultLabel(e,tab,poster){
     }else{
         text=status || e.caption || year;
     }
-    return {text:String(text),mark:mark,tone:tone,pct:pctDone};
+    return {text:String(position?position.text:text),mark:mark,tone:tone,pct:pctDone,position:position};
+}
+function vaultPosition(tag,position,mark){
+    if(!tag.length)return;
+    var text=position && position.text, percent=position && position.percent;
+    var token=JSON.stringify([text,percent,mark]);
+    if(tag[0].lvStamp===token)return;
+    tag[0].lvStamp=token;
+    tag.empty().css('display',text?'':'none');
+    if(!text)return;
+    var line=jq('<span class="lv-position-text"></span>').appendTo(tag);
+    var length=text.length+(mark?3:0);
+    line.attr('aria-label',text).toggleClass('lv-tight',length>22);
+    if(mark)jq('<span class="lv-mark">'+vaultIcons[mark]+'</span>').appendTo(line);
+    vaultText(line,length>23?text.replace(/^(С\d+) · Серия /,'$1 Э'):text);
+    if(percent>0 && percent<100)
+        jq('<span class="lv-position-track"><span></span></span>').appendTo(tag).children().css('width',percent+'%');
+}
+// Keep the clock visible even on narrow cards with a long episode number.
+function vaultText(line,text){
+    var stamp=/ · \d+:\d+(?::\d+)?$/.exec(text);
+    jq('<span class="lv-text"></span>').text(stamp?text.slice(0,stamp.index):text).appendTo(line);
+    if(stamp)jq('<span class="lv-clock"></span>').text(stamp[0]).appendTo(line);
 }
 function vaultPaint(node,e,tab){
     var info=vaultLabel(e,tab,node.lvPoster), token=JSON.stringify(info);
     if(tab!==vaultDownloads)posterDisk(node,e.key,info.tone!=='fresh');
     if(node.lvLabel===token)return;
     node.lvLabel=token;
-    var box=jq(node), line=box.find('.card__age').first();
+    var box=jq(node), tag=box.find('.lv-position').first();
+    box.toggleClass('lv-watching',!!info.position);
+    if(info.position){
+        if(!tag.length)tag=jq('<div class="lv-position"></div>').appendTo(box.find('.card__view').first());
+        vaultPosition(tag,info.position,info.mark);
+        return;
+    }
+    tag.remove();
+    var line=box.find('.card__age').first();
     if(!line.length)line=jq('<div class="card__age"></div>').appendTo(box);
     line.empty().addClass('lv-caption').attr('title',info.text);
     [info.mark,info.tone].forEach(function(icon){
         if(icon)jq('<span class="lv-mark lv-'+icon+'">'+(icon==='fresh'?'':vaultIcons[icon]||'')+'</span>').appendTo(line);
     });
-    // Let a long file name shrink without taking the playback position with it.
-    var stamp=/ · \d+:\d+(?::\d+)?$/.exec(info.text);
-    jq('<span class="lv-text"></span>').text(stamp?info.text.slice(0,stamp.index):info.text).appendTo(line);
-    if(stamp)jq('<span class="lv-clock"></span>').text(stamp[0]).appendTo(line);
+    vaultText(line,info.text);
     line.toggleClass('lv-news',info.tone==='fresh');
     box.find('.lv-loading').remove();
     if(typeof info.pct==='number')jq('<span class="lv-loading"></span>').css('width',info.pct+'%').appendTo(box.find('.card__view').first());

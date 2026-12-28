@@ -189,10 +189,30 @@ function identify(t,f){
     }
     return info;
 }
-function caption(t,f){
+function caption(t,f,compact){
     var info=identify(t,f);
     if(info.episode!==undefined)return (info.season===undefined?'':'С'+info.season+' · ')+'Серия '+info.episode;
+    if(compact)return '';
     return t.key && t.key.indexOf('ln-movie-')===0?'':f.name.split('/').pop().slice(0,22);
+}
+// A poster must never expose an arbitrary release name. File numbers are
+// display-only: do not use them to match episodes, order the queue or resume.
+function posterPosition(t,f,p){
+    var label=caption(t,f,true);
+    if(!label && (t.key||'').indexOf('ln-tv-')===0){
+        label=fileCaption(f,true);
+        // A native TorrServer capture can contain only the files ever played.
+        // For a full manifest count every video, even those skipped on download.
+        if(!label && !t.torrserverArchive){
+            var videos=t.tracks?t.tracks.concat(t.extras||[]):(t.files||[]).filter(function(v){return v.video;});
+            if(videos.length>1){
+                var ordinal=1;
+                videos.forEach(function(v){if(v.id<f.id)ordinal++;});
+                label='Файл '+ordinal;
+            }
+        }
+    }
+    return {text:[label,p.time?clock(p.time):p.percent?p.percent+'%':''].filter(Boolean).join(' · '),percent:p.percent||0};
 }
 function watchTracks(t){
     if(t.tracks){
@@ -234,7 +254,7 @@ function summary(t,forCard){
     }
     if(target && available(target)){
         var p=saved(t,target), label=caption(t,target);
-        out.resume={hash:t.hash,id:target.id,rev:latest,
+        out.resume={hash:t.hash,id:target.id,rev:latest,poster:posterPosition(t,target,p),
             label:[label,p.time?clock(p.time):''].filter(Boolean).join(' · ')};
         if(!target.ready){out.resume.online=true;out.resume.time=p.time;}
     }
@@ -274,14 +294,16 @@ function otherPoint(latest,others){
     });
     if(next && (next.f.ready || canStream(next.f)))return next;
 }
-function fileCaption(f){
+function fileCaption(f,compact){
     var name=f.name.split('/').pop();
     var stem=name.replace(/\.(mp4|mkv|avi|webm|m4v|ts|m2ts|mov|mpg|mpeg|wmv)$/i,'');
     // Display only. A long file number is never an episode or a queue key.
     // Keep dates, resolutions and release strings as names.
     var number=stem.match(/^(?:[a-zа-яё]+[ ._-])?([1-9]\d{3,5})$/i);
+    if(!number && compact)number=stem.match(/^(?:Файл )?([1-9]\d{0,5})(?:\s+[-–—]\s+|$)/i);
     if(number && !/^(?:1080|1[89]\d\d|20\d\d|2160|3840|4096|4320|7680)$/.test(number[1]))
         return 'Файл '+number[1];
+    if(compact)return '';
     return (stem.replace(/^(\d+)\s+[-–]\s+/,'$1 — ') || name).slice(0,22);
 }
 // Numbered episodes can continue across releases.
@@ -323,7 +345,7 @@ function seriesPoint(rows,suggest){
     }
     if(!target)return;
     var label=target.slot.season<0?fileCaption(target.f):caption(target.t,target.f);
-    var result={hash:target.t.hash,id:target.f.id,rev:latest.p.rev,
+    var result={hash:target.t.hash,id:target.f.id,rev:latest.p.rev,poster:posterPosition(target.t,target.f,target.p),
         label:[label,target.p.time?clock(target.p.time):''].filter(Boolean).join(' · ')};
     if(target.slot.season<0){
         result.file=label.replace(/^(\d+) — .+$/,'$1');

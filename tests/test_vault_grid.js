@@ -215,3 +215,35 @@ for(const percent of [0,20]){
     assert.equal(target.time,percent?45:0);
 }
 console.log('Latest episode revision wins across releases, including rewatch and reset, without merging unnamed files');
+
+const unlabelled={hash:'u',key:first.key,tracks:[{id:12,name:'Возвращение.mkv',ready:true}],
+    history:{12:{rev:1,time:1000,percent:40}}};
+const stamp=(name,patch={})=>resume([{...unlabelled,tracks:[{...unlabelled.tracks[0],name}],...patch}]).poster;
+assert.equal(stamp('S03E07.mkv').text,'С3 · Серия 7 · 16:40');
+assert.equal(stamp('Episode 4.mkv').text,'Серия 4 · 16:40');
+assert.equal(stamp('След.3589.mkv').text,'Файл 3589 · 16:40');
+assert.equal(stamp('След/3587 - Матч-пойнт.mkv').text,'Файл 3587 · 16:40');
+assert.equal(stamp('Возвращение.mkv').text,'16:40');
+assert.equal(stamp('S03E07.mkv',{key:'ln-movie-42'}).text,'16:40');
+assert.equal(stamp('TV.1080.mkv').text,'16:40');
+assert.equal(stamp('1080 - Name.mkv').text,'16:40');
+assert.equal(stamp('2025 - Name.mkv').text,'16:40');
+const extras=[15,0,1,6,8,2,7,18,19].map(id=>({id,name:'Clip'+id+'.mkv'}));
+const full={...unlabelled,extras};
+const poster=resume([full]).poster;
+assert.equal(poster.text,'Файл 7 · 16:40');
+assert.equal(poster.percent,40);
+const files=extras.map(f=>({...f,priority:0,video:true})).concat(
+    {id:3,name:'Sound.ac3',priority:1,video:false},
+    {id:4,name:'Words.srt',priority:1,video:false},
+    {...unlabelled.tracks[0],priority:1,url:'/ready',video:true});
+assert.equal(resume([{...unlabelled,tracks:undefined,files}]).poster.text,poster.text);
+assert.equal(resume([{...full,torrserverArchive:true}]).poster.text,'16:40');
+assert.equal(resume([first,{...full,history:{12:{rev:10,time:1000,percent:40}}}]).poster.text,poster.text);
+const next=resume([{...second,history:{3:{rev:6,percent:100}}},{...first,
+    tracks:[{id:1,name:'S01E02.mkv',online:true}],history:{}}]);
+assert.equal(next.poster.text,'С1 · Серия 2');
+assert.equal(next.poster.percent,0);
+assert.equal(vaultLabel({...removed,quick:{poster}},0).text,poster.text);
+assert.equal(vaultLabel({...removed,quick:{poster}},1).position,undefined);
+console.log('Poster positions, original video order including skipped items, silent next episode and single-file clock OK');

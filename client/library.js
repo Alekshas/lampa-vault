@@ -420,7 +420,7 @@ function feedMark(card){
     if(!d || !card.classList || !card.classList.contains('card'))return;
     var eligible=d.gender===undefined && (!d.media_type || d.media_type==='tv' || d.media_type==='movie') &&
         !card.classList.contains('card--collection') && !card.classList.contains('card--small') &&
-        !card.classList.contains('card--wide') && !card.querySelector('.ln-badge');
+        !card.classList.contains('card--wide') && (!card.querySelector('.ln-badge') || card.classList.contains('lv-watching'));
     posterDisk(card,eligible && movieKey(d),true);
 }
 // Visible cards register their count in feedCount. On an idle refresh,
@@ -450,11 +450,7 @@ function paintNotice(node,key,kind){
 }
 function paint(node,rows){
     var kind=node.attr('data-ln-row'), last=kind==='continue' && continuation(rows);
-    if(kind==='continue' && last){
-        node.text(displayPosition(last.label).replace(/ · (\d+:\d+(?::\d+)?)$/,'\n$1'))
-            .css('background','rgba(12,13,16,.91)').toggle(true);
-        return;
-    }
+    if(kind==='continue')return vaultPosition(node,last && last.poster,last && last.online?'stream':'');
     if(kind==='downloads')rows=rows.filter(homeTransfer);
     var amount=kind==='catalog' ? downloadedSize(rows).replace(/\./g,',') : '';
     if(node.closest)paintNotice(node,node.attr('data-ln'),kind);
@@ -467,6 +463,13 @@ function badge(node,key,kind){
     var box=jq(node), view=box.find('.card__view').first();
     if(!view.length)view=box;
     var tag=box.find('.ln-badge').first();
+    if(kind==='continue'){
+        box.addClass('lv-watching');
+        posterDisk(node,key,true);
+        if(!tag.length)tag=jq('<div class="ln-badge lv-position"></div>').appendTo(view);
+        tag.attr('data-ln-row',kind).attr('data-ln',key);
+        return paint(tag,fileMatches(key));
+    }
     if(!tag.length)tag=jq('<div class="ln-badge"></div>').attr('data-ln',key)
         .css({position:'absolute',top:'0.5em',right:'0.5em',maxWidth:'94%',color:'white',padding:'0.34em 0.6em',
             borderRadius:'0.42em',fontSize:'1.03em',fontWeight:600,lineHeight:'1.28',whiteSpace:'pre-line',textAlign:'right',zIndex:3,pointerEvents:'none',
@@ -475,7 +478,7 @@ function badge(node,key,kind){
     tag.attr('data-ln-row',kind).attr('data-ln',key);
     if(box.find('.ln-disk').length)box.find('.ln-disk').remove();
 
-    paint(tag,kind==='continue'?fileMatches(key):matches(key));
+    paint(tag,matches(key));
 }
 // A queued or paused download still belongs in the library. Don't surface
 // completed torrents on the home screen merely because they are seeding.

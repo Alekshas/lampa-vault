@@ -16,15 +16,31 @@
 .lv-grid .card .card__marker,.lv-grid .card .card__icons{display:none}
 .lv-grid .card .card__title{font-weight:600;letter-spacing:-.016em}
 .lv-grid .card .lv-caption{display:flex;align-items:center;min-height:1.23em;color:#e3e5e9;font-size:1.025em;font-weight:400;line-height:1.23;letter-spacing:-.012em;margin-top:.51em}
-.lv-grid .lv-text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lv-grid .lv-clock{flex:none;white-space:pre;font-variant-numeric:tabular-nums}
-.lv-grid .lv-mark{display:flex;align-items:center;flex:none;margin-right:.4em}
-.lv-grid .lv-mark svg{width:1.07em;height:1.07em}
+.card .lv-text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .lv-clock{flex:none;white-space:pre;font-variant-numeric:tabular-nums}
+.card .lv-mark{display:flex;align-items:center;flex:none;margin-right:.4em}
+.card .lv-mark svg{width:1.07em;height:1.07em}
 .lv-grid .lv-mark.lv-stream{color:#c6d6ff}
 .lv-grid .lv-mark.lv-heart{color:#ff9097}
 .lv-grid .lv-mark.lv-fresh{width:.42em;height:.42em;background:#7decb4;border-radius:50%}
 .lv-grid .card .lv-caption.lv-news{color:#99f5c5;font-weight:600}
 .lv-grid .lv-loading{position:absolute;height:.26em;bottom:0;left:0;border-radius:.14em;background:#a6d9fc}
+/* Same overlay on the Vault grid and its Continue row on Lampa's home screen. */
+.card.lv-watching .card__age,.card.lv-watching .card__marker,.card.lv-watching .card__vote,.card.lv-watching .card__quality,.card.lv-watching .card-watched{display:none}
+.card .lv-position{position:absolute;left:0;right:0;bottom:0;z-index:2;pointer-events:none;border-radius:0 0 1em 1em;padding:3.3em .32em 1.12em;background:linear-gradient(transparent,rgba(6,10,16,.91) 74%,#060a10)}
+body.light--version .card .lv-position{border-radius:0 0 .4em .4em}
+.lv-position-text{display:flex;align-items:center;justify-content:center;line-height:1.15;font-size:1.05em;font-weight:600;letter-spacing:-.02em;color:white;text-shadow:0 .06em .12em #000}
+.lv-position-text.lv-tight{font-size:.91em}
+@media(max-width:980px){.lv-position-text{font-size:.9em}}
+@supports(width:1cqi){
+ .card .lv-position{container-type:inline-size}
+ .lv-position-text{font-size:min(1.05em,9cqi)}
+ .lv-position-text.lv-tight{font-size:min(.91em,8cqi)}
+}
+.lv-position-text .lv-clock{color:#e3e5e9}
+.lv-position-track{display:none;position:absolute;left:8%;right:8%;bottom:.48em;height:.25em;background:rgba(255,255,255,.32);border-radius:.2em}
+.lv-position-track span{display:block;height:100%;border-radius:inherit;background:white}
+.card.focus .lv-position-track,.card.hover .lv-position-track{display:block}
 .head__title .lv-space{display:inline-block;margin-left:1.12em;color:#eceff2;font-size:.73em;font-weight:400}
 .head__title .lv-space.ln-deficit{color:#ffcb8f}
 .head__title .lv-hold{white-space:nowrap;color:#c3c9d3}
