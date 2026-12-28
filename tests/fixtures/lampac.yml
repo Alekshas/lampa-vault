@@ -8,7 +8,7 @@ services:
       - lampac_home:/home
 
   lampa-vault:
-    image: ghcr.io/alekshas/lampa-vault:2.1.0-alpha.3
+    image: ghcr.io/alekshas/lampa-vault:2.1.0-alpha.4
     restart: unless-stopped
     environment:
       NAS_IP: "${NAS_IP:-192.168.10.20}"
