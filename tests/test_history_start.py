@@ -1,5 +1,6 @@
 """History guards use disposable SQLite volumes only."""
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -20,7 +21,7 @@ class HistoryStartup(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name)/'history-v2.sqlite3'
-        self.snapshot = self.path.with_name('history-v2.before-schema-2.sqlite3')
+        self.snapshot = self.path.with_name(f'history-v2.before-schema-{history.HISTORY_SCHEMA}.sqlite3')
 
     def test_only_empty_optional_volume_can_start_fresh(self):
         preserve_history(self.path, required=False)
@@ -87,6 +88,38 @@ class HistoryStartup(unittest.TestCase):
             preserve_history(self.path)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_failed_upgrade_keeps_both_attempts_and_old_tombstones(self):
+        history.init_history(self.path, 'local')
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('PRAGMA user_version=2')
+            db.execute("INSERT INTO home_sync VALUES(4,'wath:7',15,NULL)")
+        preserve_history(self.path)
+        show = dict(title='Serial',source='tmdb',media_type='tv',id=7)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO home_sync VALUES(5,'history:7',25,?)",(json.dumps(show),))
+        preserve_history(self.path)
+        history.init_history(self.path, 'local')
+        counts = []
+        for copy in self.path.parent.glob('*.before-schema-*.sqlite3'):
+            with closing(sqlite3.connect(copy)) as db:
+                counts.append(db.execute('SELECT COUNT(*) FROM home_sync').fetchone()[0])
+        self.assertEqual(sorted(counts),[1,2])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute('SELECT rev,item,changed FROM home_sync ORDER BY rev').fetchall(),
+                             [(4,'wath:7',15),(5,'history:7:tv',25)])
+        def sync(*changes, seed=False):
+            return history.home_sync(self.path,dict(since=0,typed=True,seed=seed,changes=list(changes)))
+        film = dict(title='Movie',source='tmdb')
+        sync(dict(key='wath:7:movie',at=99,value=film),seed=True)
+        self.assertEqual(sync()['since'],5)
+        sync(dict(key='wath:7:movie',at=21,value=film),dict(key='wath:7:tv',at=26,value=show))
+        sync(dict(key='wath:7:movie',at=31,value=None))
+        sync(dict(key='wath:7',at=40,value=None))
+        sync(dict(key='wath:7:movie',at=50,value=film),seed=True)
+        rows = dict(sync()['items'])
+        self.assertEqual(rows['wath:7:tv']['title'],'Serial')
+        self.assertIsNone(rows['wath:7:movie'])
 
 
 if __name__ == '__main__':

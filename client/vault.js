@@ -2,6 +2,11 @@
 // This projection combines Lampa's local profile with downloaded files without
 // copying bookmarks into a CUB account or writing to a playback timeline.
 var archiveRows=[], byArchive=Object.create(null), vaultDates=Object.create(null);
+var vaultTwins=Object.create(null), vaultTwinActions;
+function vaultListKey(list,key){
+    var parts=key.split('-');
+    return list+':'+parts[2]+':'+parts[1];
+}
 function fileMatches(key){
     var active=matches(key);
     return byArchive[key]?active.concat(byArchive[key]):active;
@@ -147,10 +152,10 @@ function vaultProfile(){
         var p=viewed[h], m=p && /^(tv|movie)_([1-9]\d*)$/.exec(p.card);
         if(m)accept('ln-'+m[1]+'-'+m[2],p);
     });
-    (fav.card||[]).forEach(function(d){
+    function register(d,native){
         if(!vaultKnown(d))return;
         var k=movieKey(d);
-        ids[d.id]=k;
+        if(native)ids[d.id]=k;
         var card=cardData(d,k);
         if(!card)return;
         if(card.media_type==='movie' && d.original_title && L.Utils && L.Utils.hash){
@@ -158,7 +163,10 @@ function vaultProfile(){
             movies[h]=h in movies && movies[h]!==k?null:k;
         }
         typed[k]={card:card,updated:0,added:0,lastWatched:0,rank:0};
-    });
+    }
+    (fav.card||[]).forEach(function(d){register(d,true);});
+    var twins=vaultLocal()?Object.keys(vaultTwins):[];
+    twins.forEach(function(k){register(vaultTwins[k].card,false);});
     // Older movie positions have only a title hash. Do not guess between
     // remakes or override a position explicitly associated with another card.
     Object.keys(movies).forEach(function(h){
@@ -166,16 +174,18 @@ function vaultProfile(){
         if(movies[h] && p && !p.card)accept(movies[h],p);
     });
     ['like','wath','book','history','look','continued','viewed','scheduled','thrown'].forEach(function(type){
-        (fav[type]||[]).forEach(function(id,i){
-            var e=typed[ids[id]];
+        function apply(key,i){
+            var e=typed[key];
             if(!e)return;
-            var at=vaultDates[(isMark(type)?'mark':type)+':'+id]||0;
+            var at=vaultDates[vaultListKey(isMark(type)?'mark':type,key)]||0;
             e[type]=true;
             e.updated=Math.max(e.updated,at);
             e.added=e.added && at?Math.min(e.added,at):e.added||at;
             if(type==='history' || type==='viewed')e.lastWatched=Math.max(e.lastWatched,at);
             if(type==='history')e.rank=Math.max(1,1000000-i);
-        });
+        }
+        (fav[type]||[]).forEach(function(id,i){apply(ids[id],i);});
+        twins.forEach(function(k){if(vaultTwins[k][type])apply(k,0);});
     });
     function isMark(type){return ['look','continued','viewed','scheduled','thrown'].indexOf(type)>=0;}
     return {typed:typed,points:points};
@@ -249,7 +259,7 @@ function vaultStateChange(e){
     if(!e || !vaultLocal())return;
     if(e.target==='favorite' && e.reason==='update' && e.card){
         var type=['like','history','wath','book'].indexOf(e.type)>=0?e.type:'mark';
-        vaultDates[type+':'+e.card.id]=e.method==='remove'?0:Date.now();
+        vaultDates[vaultListKey(type,movieKey(e.card))]=e.method==='remove'?0:Date.now();
     }
     if(e.target==='favorite' || e.target==='timeline')vaultGridRefresh();
     if(e.target==='favorite' && L.Component && document.querySelectorAll)
@@ -267,12 +277,15 @@ function vaultHint(bar,key,rows,state){
     if(!parent.length)return;
     var line=parent.find('.lv-hint').first(), fav=vaultFavorites(), id=key.split('-')[2];
     if((fav.card||[]).some(function(d){return String(d.id)===id && movieKey(d)!==key;}))fav={};
-    function has(type){return (fav[type]||[]).some(function(i){return String(i)===id;});}
+    function has(type){
+        if(vaultLocal() && vaultTwins[key])return !!vaultTwins[key][type];
+        return (fav[type]||[]).some(function(i){return String(i)===id;});
+    }
     if(news){
         glyph=vaultIcons.fresh;text=news.label+' · Сезон '+news.season;
     }else if(has('like') || has('viewed') || ((has('wath') || has('scheduled')) &&
         !matches(key).length && !state.resume && !has('look') && !has('continued'))){
-        var watched=vaultDate(vaultDates['history:'+id]);
+        var watched=vaultDate(vaultDates[vaultListKey('history',key)]);
         glyph=has('like')?vaultIcons.heart:has('viewed')?vaultIcons.check:vaultIcons.later;
         text=(has('like')?'Нравится':has('viewed')?'Просмотрено':'На потом')+
             (watched && !has('viewed')?' · Смотрел '+watched:'');

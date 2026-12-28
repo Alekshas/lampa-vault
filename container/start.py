@@ -13,20 +13,25 @@ import time
 from contextlib import closing
 
 def preserve_history(path, required=True):
-    """Keep one verified pre-migration snapshot per schema, even across restarts."""
-    from history import HISTORY_SCHEMA, validate_history
+    """Keep a verified pre-migration snapshot. Never overwrite an earlier copy."""
+    from history import HISTORY_SCHEMA, migration_pending, validate_history
     snapshot=path.with_name(f'{path.stem}.before-schema-{HISTORY_SCHEMA}{path.suffix}')
-    if not required and not path.exists() and not snapshot.exists():
+    if not required and not path.exists() and not any(path.parent.glob(f'{path.stem}.before-schema-*{path.suffix}')):
         return
     def reader(file):
         return closing(sqlite3.connect(file.resolve().as_uri()+'?mode=ro',uri=True))
     with reader(path) as db:
         db.execute('BEGIN')
         validate_history(db)
+        pending=migration_pending(db)
         if snapshot.exists():
             with reader(snapshot) as backup:
                 validate_history(backup)
-            return
+            if not pending:
+                return
+            # A previous attempt may have made its copy, then failed before
+            # migration. The old container may have recorded more playback.
+            snapshot=snapshot.with_name(f'{snapshot.stem}-{time.time_ns()}{path.suffix}')
         with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
             target=Path(tmp)/snapshot.name
             with closing(sqlite3.connect(target)) as backup:

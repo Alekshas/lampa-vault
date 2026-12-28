@@ -249,7 +249,7 @@ function prunePosters(){
 }
 function cardData(m,key){
     var bits=key.split('-'), tv=bits[1]==='tv', title=m.title||m.name||m.original_title||m.original_name;
-    if(!title || String(m.id)!==bits[2] || (tv ? !m.name && !m.original_name : !m.title)) return null;
+    if(!title || String(m.id)!==bits[2] || (tv ? !m.name && !m.original_name && m.media_type!=='tv' : !m.title)) return null;
     var d={id:Number(m.id),media_type:bits[1],source:m.source==='tmdb'?'tmdb':'cub',
         title:title,original_title:m.original_title||m.original_name||title,
         overview:m.overview||'',poster_path:m.poster_path||'',backdrop_path:m.backdrop_path||'',

@@ -80,7 +80,7 @@ function device(source,mem=empty(),opts={}){
     }
     const document={hidden:false,addEventListener(k,f){(dom[k]??=[]).push(f)},
         createElement(){return {lastElementChild:{},getAttribute(k){return this[k]},setAttribute(k,v){this[k]=v}}}};
-    vm.runInNewContext(instrument(source,'expose({feedCount,episodeCount,updateLibrary,vaultEntries,vaultOnlineStart,vaultOnlinePoint});'),{
+    vm.runInNewContext(instrument(source,'expose({feedCount,episodeCount,updateLibrary,vaultEntries,vaultOnlineStart,vaultOnlinePoint,vaultTwinActions});'),{
         window:{Lampa:L,appready:true,jQuery:()=>({each(){}})},location:new URL(client),document,
         setInterval(fn){tick=fn},setTimeout(fn){timers.push(fn);return 1},XMLHttpRequest:Wire,expose(x){api=x}
     });
@@ -255,6 +255,34 @@ async function main(){
     await externalTorrent(source);
     await externalRestart(source);
     await longHistory(source);
+    await sameId(source);
+}
+
+async function sameId(source){
+    const show={id:48,title:'Series',media_type:'tv',source:'tmdb'};
+    const film=card(48);
+    const a=device(source);
+    await a.drain();
+    a.change('wath',48,false,film);
+    await a.drain();
+    a.api.vaultTwinActions.toggle('wath',show);
+    await a.drain();
+    const b=device(source);
+    await b.drain();
+    function titles(d){
+        return Array.from(d.api.vaultEntries()).filter(e=>e.later && e.card.id===48).map(e=>e.key).sort();
+    }
+    assert.deepEqual(titles(b),['ln-movie-48','ln-tv-48']);
+    assert.deepEqual(b.mem.favorite.wath.filter(n=>n===48),[48]);
+    const reload=device(source,structuredClone(b.mem));
+    await reload.drain();
+    assert.deepEqual(titles(reload),titles(b));
+    await later();
+    reload.api.vaultTwinActions.toggle('wath',show);
+    await reload.drain();
+    await a.poll();
+    assert.deepEqual(titles(a),['ln-movie-48']);
+    console.log('PASS distinct movie/TV bookmarks with the same numeric ID, reload and independent removal');
 }
 
 async function externalRestart(source){

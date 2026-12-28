@@ -103,29 +103,31 @@ function vaultLong(node,d,context){
     function change(kind){
         if(!vaultLocal())return note('Для локальных отметок выключите синхронизацию CUB');
         var prev=(vaultFavorites().card||[]).find(function(c){return String(c.id)===String(d.id);});
-        if(prev && (!vaultKnown(prev) || movieKey(prev)!==key))return note('В Lampa этот номер уже занят другой карточкой');
+        var twin=vaultTwins[key] || prev && movieKey(prev)!==key;
+        var actions=twin?vaultTwinActions:L.Favorite;
+        if(!actions || prev && !vaultKnown(prev))return note('В Lampa этот номер уже занят другой карточкой');
         var card=cardData(d,key);
         if(!card)return note('Сначала откройте карточку');
-        if(prev)card.id=prev.id;
+        if(prev && !twin)card.id=prev.id;
         // A sync while the drawer was open may have already applied this action.
         var now=current();
         if(!!now[kind]!==!!entry[kind])return restore();
-        if(kind==='liked')L.Favorite.toggle('like',card);
+        if(kind==='liked')actions.toggle('like',card);
         else if(kind==='later'){
-            if(now.scheduled)L.Favorite.remove('scheduled',card);
-            if(!now.scheduled || now.wath)L.Favorite.toggle('wath',card);
+            if(now.scheduled)actions.remove('scheduled',card);
+            if(!now.scheduled || now.wath)actions.toggle('wath',card);
         }else if(kind==='watching' && now.thrown && now.autoWatching &&
                 (now.history || now.like || now.wath || now.book || fileMatches(key).length)){
             // Unhide without pinning a manual mark if another list or file keeps the card.
-            L.Favorite.remove('thrown',card);
+            actions.remove('thrown',card);
         }else if(kind==='watching' && now.watching && !now.autoWatching && (now.look || now.continued)){
-            L.Favorite.remove(now.continued?'continued':'look',card);
+            actions.remove(now.continued?'continued':'look',card);
         }else{
             if(kind==='watched' && now.autoWatched)return restore();
             // Lampa replaces the previous mark. Keep a scheduled title in the
             // separate watchlist when changing its viewing status.
-            if(now.scheduled && !now.wath)L.Favorite.toggle('wath',card);
-            L.Favorite.toggle(kind==='watched'?'viewed':now.watching?'thrown':'look',card);
+            if(now.scheduled && !now.wath)actions.toggle('wath',card);
+            actions.toggle(kind==='watched'?'viewed':now.watching?'thrown':'look',card);
         }
         vaultGridRefresh();
         restore();

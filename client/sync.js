@@ -9,7 +9,12 @@ function homeSync(){
     var datesLoaded=false;
     // Older clients could keep a current cursor after Lampac replaced the
     // local lists. Replay the server once, without re-seeding from that copy.
-    var out=state.out || {}, cursor=state.restored ? state.cursor || 0 : 0, offset=state.offset || 0;
+    var out=state.out || {}, cursor=state.restored && state.typed ? state.cursor || 0 : 0, offset=state.offset || 0;
+    vaultTwins=state.twins||Object.create(null);
+    vaultTwinActions={toggle:function(type,card){
+        var other=vaultTwins[movieKey(card)];
+        editTwin(type,card,!!(other && other[type]));
+    },remove:function(type,card){editTwin(type,card,true);}};
     function local(){
         var enabled=vaultLocal();
         if(!enabled && !cloud)note('Синхронизация NAS приостановлена. В Lampa включена синхронизация CUB.');
@@ -28,14 +33,16 @@ function homeSync(){
         }catch(e){ /* Some Lampa builds expose a read-only API. */ }
     }
     function persist(){
-        L.Storage.set(slot,{out:out,cursor:cursor,imported:state.imported,offset:offset,restored:state.restored},true);
+        L.Storage.set(slot,{out:out,cursor:cursor,imported:state.imported,offset:offset,restored:state.restored,
+            typed:true,twins:vaultTwins},true);
     }
     function stamp(){return Math.max(1,Date.now()+offset);}
     function favorite(type,card,remove,at){
         var mark=marks.indexOf(type)>=0;
         if(!card || (!mark && lists.indexOf(type)<0) || !/^[1-9]\d{0,13}$/.test(card.id))return;
         if(card.source && card.source!=='cub' && card.source!=='tmdb')return;
-        var key=(mark?'mark':type)+':'+card.id;
+        var key=vaultListKey(mark?'mark':type,movieKey(card));
+        if(remove && !vaultKnown(card))key=(mark?'mark':type)+':'+card.id;
         if(remove)return {key:key,at:at,value:null};
         var d=cardData(card,movieKey(card));
         if(!d || typeof d.title!=='string')return;
@@ -52,6 +59,29 @@ function homeSync(){
         if(Array.isArray(d.genre_ids))value.genre_ids=d.genre_ids.filter(function(n){return typeof n==='number';}).slice(0,32);
         if(mark)value.mark=type;
         return {key:key,at:at,value:value};
+    }
+    // Native Favorite stores one card per numeric ID. Keep only the second
+    // title of a movie/TV collision in Vault, never fake a native TMDB ID.
+    function applyTwin(key,type,data){
+        var other=vaultTwins[key] || {};
+        if(type==='mark')marks.forEach(function(mark){delete other[mark];});
+        else delete other[type];
+        if(data){
+            other[data.mark||type]=true;
+            other.card={id:Number(key.split('-')[2])};
+            Object.keys(data).forEach(function(k){other.card[k]=data[k];});
+            delete other.card.mark;
+            delete other.card.historyTail;
+            vaultTwins[key]=other;
+        }else if(!lists.concat(marks).some(function(k){return other[k];}))delete vaultTwins[key];
+    }
+    function editTwin(type,card,remove){
+        var item=favorite(type,card,remove,stamp());
+        if(!item || !local())return;
+        applyTwin(movieKey(card),item.key.split(':')[0],item.value);
+        vaultDates[item.key]=remove?0:item.at;
+        enqueue(item);
+        L.Listener.send('state:changed',{target:'favorite',reason:'sync'});
     }
     function timeline(hash,road,at){
         if(!/^[1-9]\d{0,13}$/.test(hash) || (activePlay && activePlay.byHash && hash in activePlay.byHash))return;
@@ -102,7 +132,9 @@ function homeSync(){
         rows.forEach(function(row){
             var key=row[0], data=row[1], pair=key.split(':'), type=pair[0], id=pair[1];
             // A local edit made while this request was in flight is still pending.
-            if(out[key] && out[key]!==sent[key])return;
+            var oldKey=type+':'+id;
+            if(out[key] && out[key]!==sent[key] || out[oldKey] && out[oldKey]!==sent[oldKey])return;
+            if(!pair[2] && !data && (out[oldKey+':movie'] || out[oldKey+':tv']))return;
             if(type==='time'){
                 if(activePlay && activePlay.byHash && id in activePlay.byHash)return;
                 var old=viewed[id];
@@ -113,9 +145,24 @@ function homeSync(){
                 return;
             }
             var groups=type==='mark'?marks:[type], target=data && (data.mark || type);
+            var card=fav.card.find(function(c){return String(c.id)===id;});
+            var fullKey=pair[2]?'ln-'+pair[2]+'-'+id:data && movieKey(data);
+            if(fullKey && (card && movieKey(card)!==fullKey || vaultTwins[fullKey] && !card)){
+                applyTwin(fullKey,type,data);
+                changed=true;
+                return;
+            }
+            if(fullKey && vaultTwins[fullKey]){
+                // Lampa may have made this title native after its twin was removed.
+                lists.concat(marks).forEach(function(group){
+                    var ids=fav[group] || (fav[group]=[]);
+                    if(vaultTwins[fullKey][group] && !ids.some(function(n){return String(n)===id;}))ids.push(card.id);
+                });
+                delete vaultTwins[fullKey];
+                changed=true;
+            }
             var tail=type==='history' && data && data.historyTail;
             if(tail)delete data.historyTail;
-            var card=fav.card.find(function(c){return String(c.id)===id;});
             groups.forEach(function(group){
                 var ids=fav[group] || (fav[group]=[]);
                 var pos=ids.findIndex(function(n){return String(n)===id;});
@@ -173,7 +220,7 @@ function homeSync(){
         var seed=!!(seeds && seeds.length), sent=Object.create(null);
         var batch=seed?seeds.slice(0,64):Object.keys(out).slice(0,64).map(function(k){return sent[k]=out[k];});
         busy=true;
-        call('sync',{since:cursor,changes:batch,seed:seed,dates:!datesLoaded},function(res){
+        call('sync',{since:cursor,changes:batch,seed:seed,dates:!datesLoaded,typed:true},function(res){
             busy=false;
             if(!local())return;
             if(res.reset){

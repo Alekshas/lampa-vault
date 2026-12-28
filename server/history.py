@@ -5,7 +5,15 @@ from errors import Conflict, check
 
 
 # Change only when the on-disk schema changes, independently of release tags.
-HISTORY_SCHEMA = 2
+HISTORY_SCHEMA = 3
+
+
+def migration_pending(db):
+    version = db.execute('PRAGMA user_version').fetchone()[0]
+    if version > HISTORY_SCHEMA:
+        raise RuntimeError('History requires a newer Lampa Vault')
+    columns = {row[1] for row in db.execute('PRAGMA table_info(saved_sources)')}
+    return version < HISTORY_SCHEMA or bool(columns and not {'origin','privacy','version'} <= columns)
 
 
 def validate_history(db):
@@ -24,6 +32,7 @@ def init_history(path, sync_origin):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute('BEGIN IMMEDIATE')
+        migration_pending(db)
         db.execute("""CREATE TABLE IF NOT EXISTS progress(
             rev INTEGER PRIMARY KEY AUTOINCREMENT, torrent TEXT NOT NULL, file INTEGER NOT NULL,
             seconds INTEGER NOT NULL, duration INTEGER NOT NULL, percent INTEGER NOT NULL,
@@ -48,12 +57,34 @@ def init_history(path, sync_origin):
             db.execute("""CREATE TABLE IF NOT EXISTS home_sync(
                 rev INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL UNIQUE,
                 changed INTEGER NOT NULL, payload TEXT)""")
+            # Preserve the cursor, timestamp and payload, including imported
+            # history. An old tombstone carries no type and stays untyped.
+            legacy = db.execute("SELECT item,payload FROM home_sync WHERE payload IS NOT NULL "
+                                "AND item NOT LIKE 'time:%' AND item NOT LIKE '%:%:%'").fetchall()
+            for item, payload in legacy:
+                try:
+                    media = home_media(json.loads(payload))
+                except (TypeError, ValueError):
+                    continue
+                if media:
+                    db.execute('UPDATE OR IGNORE home_sync SET item=? WHERE item=?', (item+':'+media,item))
+        db.execute('PRAGMA user_version = %d' % HISTORY_SCHEMA)
+
 
 # One local Lampa profile. This table never addresses qBittorrent files or
 # modifies their playback history. A NULL payload remembers a removed bookmark.
-HOME_KEY = re.compile(r'(time|history|like|book|wath|mark):([1-9][0-9]{0,13})')
+HOME_KEY = re.compile(r'(time|history|like|book|wath|mark):([1-9][0-9]{0,13})(?::(tv|movie))?')
 HOME_MARKS = ('look','viewed','scheduled','continued','thrown')
 HOME_BATCH = 100
+
+
+def home_media(value):
+    if not isinstance(value,dict):
+        return None
+    if value.get('media_type')=='tv' or value.get('name') or value.get('original_name') or value.get('first_air_date'):
+        return 'tv'
+    if value.get('title'):
+        return 'movie'
 
 
 def home_payload(kind, item_id, value, changed, history_tail=False):
@@ -86,6 +117,8 @@ def home_payload(kind, item_id, value, changed, history_tail=False):
             if isinstance(text,str) and text:
                 clean[field] = re.sub(r'[<>\x00-\x1f]', ' ', text[:1200 if field=='overview' else 240])
         check(clean.get('title') or clean.get('name'))
+        if value.get('media_type')=='tv' and not clean.get('name'):
+            clean['name'] = clean['title']
         for field,pattern in (('poster_path',r'/[\w-]{1,128}\.(?:jpg|jpeg|png|webp)'),
                               ('backdrop_path',r'/[\w-]{1,128}\.(?:jpg|jpeg|png|webp)'),
                               ('release_date',r'[0-9-]{4,10}'), ('first_air_date',r'[0-9-]{4,10}')):
@@ -106,12 +139,16 @@ def home_sync(path, d):
     check(type(since) is int and 0<=since<2**53 and type(seed) is bool)
     check(isinstance(changes,list) and len(changes)<=HOME_BATCH)
     now = time.time_ns()//1000000
+    typed = d.get('typed') is True
     batch = []
     for event in changes:
         check(isinstance(event,dict) and isinstance(event.get('key'),str) and 'value' in event)
         key, stamp = event['key'], event.get('at')
         match = HOME_KEY.fullmatch(key)
         check(match and type(stamp) is int and 0<=stamp<2**53)
+        if match[3]:
+            check(match[1]!='time')
+            typed = True
         check(not seed or event['value'] is not None)
         # A first import has no bookmark timestamps. Never infer a removal
         # from a missing item or resurrect a previously deleted bookmark.
@@ -125,6 +162,11 @@ def home_sync(path, d):
             check(not seed and match[1]=='history' and stamp==0 and event['value'] is not None and
                   type(removed) is int and 0<removed<=now)
         payload = home_payload(match[1], match[2], event['value'], stamp, removed is not None)
+        if payload and match[1]!='time':
+            media = home_media(json.loads(payload))
+            check(media and (not match[3] or match[3]==media))
+            if not match[3]:
+                key += ':' + media
         batch.append((key,stamp,payload,removed))
     with closing(sqlite3.connect(path)) as db, db:
         db.execute('BEGIN IMMEDIATE' if batch else 'BEGIN')
@@ -133,7 +175,21 @@ def home_sync(path, d):
             return dict(reset=True)
         corrections = []
         for key, stamp, payload, removed in batch:
+            if not payload and key.count(':')==1:
+                # An older device can only delete an unambiguous title.
+                known = db.execute('SELECT item,payload FROM home_sync WHERE item IN (?,?)',
+                                   (key+':tv',key+':movie')).fetchall()
+                if len(known)>1:
+                    # Including tombstones: a delayed legacy removal must not
+                    # target the surviving sibling or block the whole batch.
+                    corrections.extend([k,json.loads(v) if v else None] for k,v in known)
+                    continue
+                if known:
+                    key = known[0][0]
             old = db.execute('SELECT rev,changed,payload FROM home_sync WHERE item=?',(key,)).fetchone()
+            if not old and key.count(':')==2:
+                old = db.execute('SELECT rev,changed,payload FROM home_sync WHERE item=? AND payload IS NULL',
+                                 (key.rsplit(':',1)[0],)).fetchone()
             if removed is not None:
                 check(old and old[2] is None and old[1]==removed)
             elif old and stamp<=old[1]:
@@ -159,6 +215,14 @@ def home_sync(path, d):
     if 'dates' in d:
         dates.update((key,stamp) for _,key,_,stamp in rows if not key.startswith('time:'))
         result['dates'] = dates
+    if not typed:
+        # Older Lampa versions only understand list:id. Do not put typed
+        # identifiers into their native numeric arrays.
+        def legacy(key):
+            return key.rsplit(':',1)[0] if key.count(':')==2 else key
+        result['items'] = [[legacy(key), data] for key,data in result['items']]
+        if 'dates' in result:
+            result['dates'] = {legacy(key): stamp for key,stamp in dates.items()}
     return result
 
 
