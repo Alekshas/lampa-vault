@@ -26,6 +26,23 @@ function episodeInfo(name,key,folder,release,manual){
     }
     return {season:season,episode:ep ? +ep[1] : undefined};
 }
+// A file can be a different encode from the pack title. Do not infer the
+// resolution from size, an episode number or conflicting release labels.
+function videoQuality(t,f){
+    var labels=(f.name||'').split('/').reverse();
+    labels.push(t.name||'');
+    for(var i=0;i<labels.length;i++){
+        var re=/(?:^|[^a-z0-9])(?:(480|576|720|1080|1440|2160|4320)p|(?:720|1280|1920|2560|3840|4096|7680)[x×](480|576|720|1080|1440|2160|4320)|4k|uhd|full[ ._-]?hd|fhd)(?![a-z0-9])/gi;
+        var found='', m;
+        while((m=re.exec(labels[i]))){
+            var value=(m[1]||m[2]||(/(?:4k|uhd)$/i.test(m[0])?'2160':'1080'))+'p';
+            if(found && value!==found)return '';
+            found=value;
+        }
+        if(found)return found;
+    }
+    return '';
+}
 function episodeSlot(t,f){
     // A catalogue row and its tracks live only for this list snapshot.
     // Live file responses and manual season overrides are parsed afresh.

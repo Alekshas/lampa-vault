@@ -839,7 +839,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     opts.push({icon:vaultIcons.more,title:'Другой источник',stay:true,run:function(render,backTo){
                         render(others.map(function(o){
                             return {icon:o.f.url?vaultIcons.disk:vaultIcons.stream,
-                                title:sourceName(o.t.name,o.f.name),subtitle:volume(o.f.size),run:function(){
+                                    title:sourceName(o.t.name,o.f.name),
+                                    subtitle:[videoQuality(o.t,o.f),volume(o.f.size)].filter(Boolean).join(' · '),run:function(){
                                     if(alive())startVariant(o.t.hash,o.f.id,false,true);
                                 }};
                         }),0,function(render){render(opts,backTo);});
@@ -1293,6 +1294,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     .toggleClass('ln-future',!it.air.aired).toggleClass('ln-search',it.air.aired)
                     .removeClass('ln-watched ln-wait ln-error');
                 cell.find('b').text(it.label);
+                cell.find('.ln-quality').text('');
+                cell.find('u').text('');
                 cell.find('small').text(line);
                 cell.attr('aria-label',it.label+' · '+line);
                 cell.find('i').css('width','0%');
@@ -1302,7 +1305,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             var fraction=v.f.url || archive?(finished(p)?0:p.percent):Math.floor(v.f.progress*100);
             var label=it.label+(it.variants.length>1?'  ×'+it.variants.length:''), line=status(v);
             var source=it.season<0?releaseName(v.t):'';
-            var stamp=[label,line,fraction,!!v.f.url,problem(v.t),source,archive,stream,p.duration].join('|');
+            var quality=it.season>=0?videoQuality(v.t,v.f):'';
+            var stamp=[label,line,fraction,!!v.f.url,problem(v.t),source,archive,stream,p.duration,quality].join('|');
             if(cell.data('lnStamp')===stamp)return;
             if(source){
                 cell.attr('title',source+' · '+v.f.name);
@@ -1314,7 +1318,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(!source && typeof cell.find('u').html==='function')
                 cell.find('u').html(archive?(stream?vaultIcons.play:vaultIcons.search):'');
             cell.find('b').text(label);
-            cell.attr('aria-label',label+' · '+line);
+            cell.find('.ln-quality').text(quality);
+            cell.attr('aria-label',[label,quality,line].filter(Boolean).join(' · '));
             if(source && (v.f.url || archive)){
                 var duration=p.duration?clock(p.duration):'';
                 line=finished(p)?'✓ '+(duration || 'Просмотрено'):p.time?clock(p.time)+(duration?' из '+duration:''):
@@ -1442,7 +1447,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     pack.find('small').text(t.archived?(canStream(it.best.f)?'TorrServer':'Сохранённая раздача'):t.size?volume(t.size):'');
                 }
                 var cell=jq('<div class="selector'+(g.number<0?' ln-other':'')+'" role="button">'+
-                    (g.number<0?'<em></em>':stillMarkup+'<u aria-hidden="true"></u>')+
+                    (g.number<0?'<em></em>':stillMarkup+'<u aria-hidden="true"></u><span class="ln-quality"></span>')+
                     '<b></b><small></small><i></i></div>').appendTo(grid);
                 cells.push(cell);
                 paintCell(cell,it);

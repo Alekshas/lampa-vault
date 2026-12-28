@@ -15,10 +15,20 @@ vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'),`
     customServer='http://torrserver.invalid';
     call=endpoint;
     refresh=function(){};
-    expose({seasonGroups,groupRows,summary,continuation,watchTracks,restoreFile,prepareArchive,seasonQueue});
+    expose({seasonGroups,groupRows,summary,continuation,watchTracks,restoreFile,prepareArchive,seasonQueue,videoQuality});
 `,true),{window:{},location:{protocol:'http:',host:'vault.invalid'},endpoint,expose:x=>api=x,setTimeout,clearTimeout});
 
 const file=(id,name)=>({id,name,video:true,priority:1,archived:true,online:true,size:1200,url:'',progress:0});
+for(const [path,title,label] of [
+    ['Teach.You.S01E02.1080p.NF.mkv','Release 2160p','1080p'],
+    ['Series 2160p/S01E02.mkv','Tracker','2160p'],
+    ['S01E02.mkv','1920x1080','1080p'],
+    ['4K/UHD/S01E02.mkv','','2160p'],
+    ['S01E04_Full-HD.mkv','','1080p'],
+    ['Episode.2160.mkv','Tracker',''],
+    ['S01E02.mkv','1080p + 2160p',''],
+    ['2160p/Season 1/S01E02.720p.mkv','','720p']
+])assert.equal(api.videoQuality({name:title},file(0,path)),label);
 const source={hash,key,name:'Release',state:'archived',archived:true,restorable:true,
     files:[file(0,'S02E03.mkv'),file(1,'S02E04.mkv')],
     history:{0:{rev:1,percent:100,duration:1440},1:{rev:2,percent:51,time:728,duration:1440}}};
