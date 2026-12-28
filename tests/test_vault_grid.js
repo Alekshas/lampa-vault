@@ -95,8 +95,9 @@ console.log('Home downloads appear for active transfers and errors only, without
 
 let profile;
 vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
-    capture({fileCaption, entry:function(marks,view,rows){
+    capture({fileCaption, entry:function(marks,view,rows,plan){
         cache=rows||[];
+        if(plan)seasonHints['ln-tv-7']={3:plan};
         L={Favorite:{full:function(){return Object.assign({card:[{id:7,title:'Film'}]},marks);}},
             Storage:{get:function(k){return k==='file_view'?view:{};}}};
         return vaultEntries()[0];
@@ -113,6 +114,20 @@ assert.equal(profile.entry({},[road],[local]).quick.id,0);
 assert.equal(profile.entry({},[{...road,updated:35}],[local]).quick,undefined);
 assert.equal(profile.entry({viewed:[7]},[],[local]).quick,undefined);
 assert.equal(profile.entry({look:[7]}).quick,undefined);
+const show={card:[{id:7,name:'Series',media_type:'tv'}]};
+const seen={...local,key:'ln-tv-7',watch:{rev:3},history:{0:{rev:3,percent:100}},
+    tracks:[{id:0,name:'S03E11.mkv',ready:true}]};
+const released={last:{number:12,date:'2020-03-01'}};
+const missing=profile.entry(show,[],[seen],released);
+assert.ok(missing.watching);
+assert.equal(missing.quick.action,'search');
+assert.equal(vaultLabel(missing,0).mark,'search');
+assert.equal(missing.caption,'С3 · Найти серию 12');
+assert.ok(!profile.entry(show,[],[seen],{next:{number:12,date:'2099-03-01'}}).watching);
+assert.ok(!profile.entry(show,[],[seen],{}).watching);
+assert.ok(!profile.entry(show,[],[{...seen,extras:[{id:1,name:'S03E12.mkv'}]}],released).quick);
+assert.ok(!profile.entry(show,[],[{...seen,history:{}}],released).watching);
+assert.equal(profile.entry(show,[],[{...seen,tracks:seen.tracks.concat({id:1,name:'S03E12.mkv',ready:true})}],released).quick.id,1);
 assert.equal(profile.entry({thrown:[7]},[road]).watching,false);
 assert.equal(profile.entry({viewed:[7]},[road]).watching,false);
 assert.equal(profile.entry({},[{...road,percent:100}]).watched,true);

@@ -71,7 +71,8 @@ function vaultLabel(e,tab,poster){
     var rows=e.rows, news=notices[e.key], status=shortStatus(rows);
     var mark='', text='', tone='', amount, total, pctDone;
     var year=vaultYear(e.card||poster||{})||'';
-    if(tab===vaultWatching || tab===vaultAll)mark=e.stream?'stream':rows.length?'disk':'';
+    if(tab===vaultWatching || tab===vaultAll)
+        mark=e.quick && e.quick.action==='search'?'search':e.stream?'stream':rows.length?'disk':'';
     if(tab===vaultDownloads){
         amount=vaultAmount(rows);
         total=rows.reduce(function(n,t){return n+(t.size||0);},0);
@@ -145,7 +146,7 @@ function vaultCatalog(object){
         }
         object.title=title;
         var hint=!preview && !vaultHeld && list.length && !space?
-            (tab===vaultWatching?' Удерживайте ОК для продолжения':' Удерживайте ОК на постере для меню'):'';
+            (tab===vaultWatching?' Удерживайте ОК для продолжения или поиска':' Удерживайте ОК на постере для меню'):'';
         var head=jq('.head__title').first();
         if(head.text()!==title+space+warning+hint){
             head.text(title);

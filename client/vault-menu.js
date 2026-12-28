@@ -97,6 +97,7 @@ function vaultLong(node,d,context){
     if(context.watching && entry.quick){
         node.lvHeldUntil=Date.now()+700;
         vaultHoldSeen();
+        if(entry.quick.action==='search')return findRelease(key,{movie:d},function(){});
         return openSeasons(key,context.where,{hash:entry.quick.hash,id:entry.quick.id,quick:true,current:context.selected});
     }
     var point=!context.watching && continuation(tasks), rows=[], title=d.title||d.name||(tasks[0]||{}).name;

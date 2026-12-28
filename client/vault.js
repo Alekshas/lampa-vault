@@ -114,7 +114,10 @@ function vaultEntries(){
             var memo=L.Storage.get(cardSlot(key),'{}');
             if(memo && memo.data && memo.data.poster_path)e.card=memo.data;
         }
-        var latest, lastFile=0, point=continuation(tasks), online=profile.points[key];
+        var latest, lastFile=0, point=continuation(tasks,true), online=profile.points[key];
+        // A release notice alone does not mean we reached this episode.
+        // Use the same exact next-episode decision as the full card.
+        if(point && point.action && point.action!=='search')point=null;
         tasks.forEach(function(t){
             var at=(t.addedOn||0)*1000;
             e.added=Math.max(e.added,at);
@@ -134,8 +137,7 @@ function vaultEntries(){
         var isTv=key.indexOf('ln-tv-')===0, fromProfile=online && (!latest || online.updated>lastFile);
         var p=fromProfile?online:latest, complete=p && finished(p);
         var onlineResume=online && !finished(online) && (isTv || !complete);
-        // Only continuation() knows if a file or the next episode is playable.
-        // History, an air date and a saved position on a missing file do not.
+        // A confirmed search target is actionable even without a local file.
         e.autoWatching=!!((isTv || !complete) && (point || onlineResume));
         e.watching=!!(!e.thrown && !e.viewed && (e.autoWatching || e.look || e.continued));
         // Finishing one episode is not proof of finishing a series.
@@ -147,7 +149,7 @@ function vaultEntries(){
         e.progress=p;
         e.caption='';
         if(point && (!fromProfile || !onlineResume)){
-            e.caption=point.label;
+            e.caption=point.action==='search'?'С'+point.season+' · Найти серию '+point.number:point.label;
             if(e.watching)e.quick=point;
         }
         else if(onlineResume)e.caption=[online.season!=null?'С'+online.season:'',online.episode?'Серия '+online.episode:'',
