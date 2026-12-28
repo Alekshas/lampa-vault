@@ -198,7 +198,8 @@ status,raw,_=request('/_nas/list','POST',{})
 assert status==200, status
 task,retry,seed=json.loads(raw)['items']
 assert seed['state']=='queuedUP' and 'selectionStuck' not in seed
-body=dict(hash=seed['hash'],ids=[5,6,7])
+opened=json.loads(request('/_nas/files','POST',dict(hash=seed['hash']))[1])
+body=dict(hash=seed['hash'],ids=[5,6,7],opened=opened['opened'],choice=opened['choice'])
 assert request('/_nas/choose','POST',body,Origin='http://untrusted.test')[0] in (400,403)
 status,raw,_=request('/_nas/choose','POST',body)
 assert status==200 and json.loads(raw)['state']=='downloading',raw

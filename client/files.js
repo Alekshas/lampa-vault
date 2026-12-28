@@ -3,7 +3,7 @@ var openingSeries=0, closeSeries=null, showPickerSpace=null;
 function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
     var timer=null, request=null, generation=0, stopped=false;
     var labels=['speed','eta','noPeers','incomplete','left','progress','size'];
-    var status=['state','failure','selectionStuck','recoveryRequired','startPending','zidoo'];
+    var status=['state','failure','selectionStuck','recoveryRequired','startPending','reopenSelection','zidoo'];
     function differs(a,b,fields){
         return fields.some(function(field){return a[field]!==b[field];});
     }
@@ -26,6 +26,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
         if(differs(old,fresh,status) || old.historyRev!==fresh.historyRev ||
             (fresh.historyRev===undefined && JSON.stringify(old.history)!==JSON.stringify(fresh.history)))changes.tiles=true;
         labels.concat(status).forEach(function(field){old[field]=fresh[field];});
+        old.choice=fresh.choice;old.opened=fresh.opened;
         old.instance=fresh.instance;old.historyRev=fresh.historyRev;old.history=fresh.history;
         old.sourceRev=fresh.sourceRev;
         old.files.forEach(function(file,i){
@@ -190,7 +191,7 @@ function restoreFile(t,f,where){
         if(row.hash!==h || row.key!==t.key || !!row.pick!==!!selection || matches.length!==1)
             return fail('Файл в раздаче изменился. Выберите его заново.');
         pending=true;
-        call('choose',{hash:h,ids:[matches[0].id],selection:selection,restore:target},function(result){
+        submitChoice(row,{hash:h,ids:[matches[0].id],selection:selection,restore:target},function(result){
             pending=false;
             if(current()){back(where);note(selectionMessage(result));}
             refresh(function(){invalidate();});
@@ -269,7 +270,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         var row=rows[pos++];
         call('files',{hash:row.hash},function(t){
             if(groupKey(t)===key && !t.pick)tasks.push(t);
-            if(!t.files.length && !awaitingMetadata(t) && !t.torrserverArchive)warning='Для части загрузок ещё нет списка файлов';
+            if(!t.files.length && !t.reopenSelection && !awaitingMetadata(t) && !t.torrserverArchive)warning='Для части загрузок ещё нет списка файлов';
             next();
         },function(msg){warning=msg;next();});
     }
@@ -549,8 +550,12 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 if(busy || closed)return;
                 busy=true;
                 foot.text('Передаю запрос в qBittorrent…');
-                resumeDownload(t,function(){
+                resumeDownload(t,function(token){
                     busy=false;
+                    if(token){
+                        if(!alive())return cancelSelection(h,token);
+                        close();return details(h,where,key,false,false,undefined,false,token);
+                    }
                     if(!closed)releases();
                 },function(msg){busy=false;if(!closed){describe();note(msg);}});
             },'ln-retry',recovery(t)));
@@ -560,7 +565,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 options.push(card((numbered?'Докачать серии':'Докачать файлы')+' · '+additional.length,
                     'Выбрать файлы',function(){pickMore(h,true);},'ln-additional','Уже выбранные файлы сохранятся'));
             }
-            if(tv && !t.recoveryRequired && !menu)options.push(card('Назначить сезон',typeof t.season==='number'?seasonLabel(t.season):'Автоматически',function(){assign(h,0);}));
+            if(tv && !t.recoveryRequired && !t.reopenSelection && !menu)options.push(card('Назначить сезон',typeof t.season==='number'?seasonLabel(t.season):'Автоматически',function(){assign(h,0);}));
             if(!tv && !preview && !problem(t) && t.files.some(function(f){return f.video && !f.priority;}))options.push(card('Докачать файлы','Выбрать файлы',function(){pickMore(h);}));
             if(menu==='stream')options.unshift(card('Смотреть через TorrServer','',function(){
                 startVariant(h,files[0].id);
@@ -803,7 +808,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 if(!chosen.some(function(f){return f.video;}))return note('Отметьте хотя бы одно видео');
                 busy=true;
                 foot.text('Передаю выбор на NAS…');
-                call('choose',{hash:h,ids:chosen.map(function(f){return f.id;}),selection:picker?picker.selection:undefined},function(result){
+                submitChoice(t,{hash:h,ids:chosen.map(function(f){return f.id;}),selection:picker?picker.selection:undefined},function(result){
                     busy=false;
                     if(!alive())return refresh(function(){invalidate();});
                     note(selectionMessage(result));
@@ -1522,7 +1527,11 @@ function waitForFiles(h,selection,where,ready,failed,current){
     }
     read();
 }
-function details(h,where,key,more,explicit,resumeId,restart,selection) {
+function submitChoice(row,request,ok,fail){
+    if(row.choice){request.choice=row.choice;request.opened=row.opened;}
+    call('choose',request,ok,fail);
+}
+function details(h,where,key,more,explicit,resumeId,restart,selection,allFiles) {
     var current=beginOpening();
     function abandon(){back(where);cancelSelection(h,selection);}
     function cancel(){if(more)return details(h,where,key);if(key && matches(key).length===1)back(where);else library(where,key);}
@@ -1533,6 +1542,20 @@ function details(h,where,key,more,explicit,resumeId,restart,selection) {
         if(!current())return cancelSelection(h,selection);
         if(selection && !t.pick){back(where);refresh();return;}
         if(t.pick && !selection){back(where);note('Откройте выбор заново из торрентов');return;}
+        if(selection && allFiles){
+            allFiles=false;
+            pending=true;
+            return submitChoice(t,{hash:h,selection:selection,allFiles:true},function(result){
+                pending=false;
+                if(result.pick){if(current())note(result.notice);return present(t);}
+                if(current()){back(where);note(selectionMessage(result));}
+                refresh(function(){invalidate();});
+            },function(msg){
+                pending=false;
+                if(current()){back(where);note(msg);}
+                refresh();
+            });
+        }
         var label=t.name;
         try{
             var meta=L.Storage.get(cardSlot(t.key),'{}');
@@ -1555,7 +1578,13 @@ function details(h,where,key,more,explicit,resumeId,restart,selection) {
         }
         if(!t.pick && !more && retryLabel(t)){
             rows.push({title:retryLabel(t),subtitle:statLine(t),onSelect:function(){
-                resumeDownload(t,function(){if(current())back(where);refresh();},fail);
+                resumeDownload(t,function(token){
+                    if(token){
+                        if(!current())return cancelSelection(h,token);
+                        return details(h,where,key,false,false,undefined,false,token);
+                    }
+                    if(current())back(where);refresh();
+                },fail);
             }});
         }
         if(!preview && !t.pick && !more && !problem(t) && t.files.some(function(f){return f.video && f.priority===0;})){
@@ -1578,7 +1607,7 @@ function details(h,where,key,more,explicit,resumeId,restart,selection) {
                     var ids=options.filter(function(a){return a.checked;}).map(function(a){return a.id;});
                     if(!ids.length)return abandon();
                     back(where);
-                    call('choose',{hash:h,ids:ids,selection:selection},function(result){note(selectionMessage(result));refresh(function(){invalidate();});},fail);
+                    submitChoice(t,{hash:h,ids:ids,selection:selection},function(result){note(selectionMessage(result));refresh(function(){invalidate();});},fail);
                 }});
         }
         t.files.sort(sortFiles);

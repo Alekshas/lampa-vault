@@ -926,7 +926,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
             if(this.url.endsWith('/choose')){
                 chosenFiles=d;
                 if(failChoice){this.onerror();return;}
-                data={ok:true};
+                data=d.allFiles && data.short?{pick:true,notice:'Недостаточно места'}:{ok:true};
             }
             if(this.url.endsWith('/delete')){removed=true;assert.fail('unexpected deletion');}
             assert.ok(data,this.url);
@@ -1209,6 +1209,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     win.innerWidth=1280;resize();controller.down();assert.equal(tile(),'Серия 17');
     controller.back();assert.equal(resize,null);
     console.log('Responsive layout and remote step 2/4/5 OK');
+    sample[0].choice='files-token';sample[0].opened=500;
     sample[0].files=one.files.map(f=>f.id>=20?{...f,url:'',priority:0}:f);
     open(tv,'content',null,null,true);focus.handlers['hover:long']();assert.equal(mode(),'more');
     const summaryLine=()=>root.find('.ln-tabs').items[0].text();
@@ -1217,7 +1218,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     controller.right();press();assert.equal(summaryLine(),'Скачать · 2 · 200\u00a0Б');
     controller.up();assert.equal(focus.text(),summaryLine());
     failChoice=true;press();assert.equal(mode(),'more');assert.equal(summaryLine(),'Скачать · 2 · 200\u00a0Б');
-    failChoice=false;press();assert.deepEqual(chosenFiles,{hash:one.hash,ids:[20,21]});
+    failChoice=false;press();assert.deepEqual(chosenFiles,{hash:one.hash,ids:[20,21],opened:500,choice:'files-token'});
     assert.equal(mode(),'releases');focus.handlers['hover:long']();assert.equal(summaryLine(),'Скачать');
     controller.back();assert.equal(mode(),'releases');press();
     assert.equal(tile(),'Докачать серии · 4');press();assert.equal(mode(),'more');
@@ -1245,7 +1246,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
         t.files[20].name='Changed.S01E21.mkv';
         suggest();assert.equal(mode(),'episodes');controller.back();assert.equal(chosenFiles,null);
         t.files[20].name=original;
-        suggest();press();assert.deepEqual(chosenFiles,{hash:t.hash,ids:[20]});assert.ok(root.removed);
+        suggest();press();assert.deepEqual(chosenFiles,{hash:t.hash,ids:[20],opened:500,choice:'files-token'});assert.ok(root.removed);
         t.history=saved;
         console.log('Suggested download: explicit confirmation, cancel and stale name OK');
     }
@@ -1281,6 +1282,14 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     holdFiles=true;draftPicker();assert.ok(deadline);
     deadline();assert.equal(deadline,null);assert.equal(aborted,before+1);
     delayedFiles();holdFiles=false;assert.equal(discarded.length,5);assert.equal(root,cancelledRoot);
+    const full=()=>openDetails(pendingTask.hash,'content',tv,false,false,undefined,false,'initial',true);
+    full();
+    assert.deepEqual(chosenFiles,{hash:pendingTask.hash,selection:'initial',allFiles:true});
+    assert.equal(root,cancelledRoot);
+    pendingTask.short=true;
+    full();
+    assert.equal(mode(),'more');assert.equal(summaryLine(),'Скачать');
+    controller.back();assert.equal(discarded.length,6);
     console.log('Metadata: queue, delayed list beyond six reads, Back, late callback and no duplicate discard OK');
     console.log('Initial and additional selection: explicit action, cancel, discard, retry and exact IDs OK');
     console.log('Inline grid: arrow-only tabs, releases, review, cancel, theme, history and movies OK');

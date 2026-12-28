@@ -364,6 +364,7 @@ class Test(unittest.TestCase):
 
     def test_pending_series_and_excluded_files(self):
         b.dispatch('add',dict(uri=uri,key='ln-tv-123',pick=False))
+        self.calls.clear()
         self.fs[1]['priority']=0
         self.fs.append(dict(index=10,priority=0,name='sub.srt',size=11,progress=0))
         self.t.update(eta=731,num_seeds=1,num_leechs=4,availability=.73)
@@ -609,7 +610,7 @@ class Test(unittest.TestCase):
         self.assertRaises(b.Issue,b.add,dict(uri=uri,pick=True))
         self.assertFalse(any(k=='delete' for k,v in self.calls))
         self.t.update(state='stoppedDL',progress=0)
-        self.assertEqual(b.dispatch('list',{})['items'],[])
+        self.assertTrue(b.dispatch('list',{})['items'][0]['reopenSelection'])
         self.assertNotEqual(b.add(dict(uri=uri,pick=True))['selection'],token)
 
     def test_transient_picker(self):
@@ -655,7 +656,8 @@ class Test(unittest.TestCase):
         self.assertEqual([f['id'] for f in ready['files']],[0,2,3])
         self.fs[0]['name']='readme.txt'
         self.fs=self.fs[:1]
-        empty=b.dispatch('files',query)
+        self.assertRaises(b.Issue,b.dispatch,'files',query)
+        empty=b.dispatch('files',b.add(dict(uri=uri,pick=True)))
         self.assertEqual((empty['fileCount'],empty['files']),(1,[]))
 
     def test_cancel_waiting_picker(self):
@@ -1444,7 +1446,7 @@ class Test(unittest.TestCase):
     @patch('downloads.http.client.HTTPConnection')
     def test_nnm_all(self,c):
         self.assertFalse(self.nnm_request(c,307,uri,probe=False,pick=False)['pick'])
-        self.assertEqual(self.addargs['stopCondition'],'None')
+        self.assertEqual(self.addargs['stopCondition'],'MetadataReceived')
         self.assertEqual(self.addargs['stopped'],'false')
 
     @patch('downloads.http.client.HTTPConnection')
@@ -1465,6 +1467,10 @@ class Test(unittest.TestCase):
             printer.assert_called_once_with('NAS parser','nnm','pick','timeout',flush=True)
             self.assertRaises(b.Issue,b.dispatch,'parser',dict(reason='network\nsecret'))
             self.assertEqual(self.calls,[])
+    def more(self, *ids):
+        row = b.dispatch('files',dict(hash=h))
+        return dict(hash=h,ids=list(ids),choice=row['choice'],opened=row['opened'])
+
     def stale_seed(self):
         b.add(dict(uri=uri,key='ln-tv-23'))
         self.t.update(state='queuedUP',size=6,progress=1,amount_left=0,dlspeed=0)
@@ -1475,7 +1481,7 @@ class Test(unittest.TestCase):
     @patch('downloads.time.sleep')
     def test_additional_download_recovered_once(self,sleep):
         self.stale_seed()
-        row=b.dispatch('choose',dict(hash=h,ids=[2]))
+        row=b.dispatch('choose',self.more(2))
         self.assertEqual(row['state'],'downloading')
         self.assertEqual(row['left'],6)
         self.assertEqual([f['priority'] for f in self.fs],[6,1,0])
@@ -1503,20 +1509,113 @@ class Test(unittest.TestCase):
     def test_recovery_protects_space_queue_and_pause(self,sleep):
         self.stale_seed()
         with patch.object(b,'disk_free',return_value=5):
-            self.assertRaises(b.Issue,b.dispatch,'choose',dict(hash=h,ids=[2]))
+            self.assertRaises(b.Issue,b.dispatch,'choose',self.more(2))
             self.assertFalse(any(v for k,v in self.calls))
             self.assertEqual(self.fs[1]['priority'],0)
         for state in ('queuedDL','stalledDL','forcedUP','checkingDL','downloading'):
             self.stale_seed()
             self.t['state']=state
-            row=b.dispatch('choose',dict(hash=h,ids=[2]))
+            row=b.dispatch('choose',self.more(2))
             self.assertEqual(row['state'],state)
             self.assertEqual([k for k,v in self.calls if v],['filePrio'])
         self.stale_seed()
         sleep.side_effect=lambda _:self.t.update(state='stoppedUP')
-        row=b.dispatch('choose',dict(hash=h,ids=[2]))
+        row=b.dispatch('choose',self.more(2))
         self.assertEqual(row['state'],'stoppedUP')
         self.assertFalse(any(k in ('stop','start') for k,v in self.calls))
+
+    def test_choice_binds_task_and_file_list(self):
+        self.stale_seed()
+        self.t['added_on']=123
+        cmd=self.more(2)
+        with patch.object(b,'check_binding',side_effect=b.Issue('Источник изменился')):
+            self.assertRaises(b.Issue,b.dispatch,'choose',cmd)
+        for change in (dict(added_on=124), dict(tags=b.TAG+',ln-tv-999'), dict(state='stoppedDL')):
+            with patch.dict(self.t,change):
+                self.assertRaises(b.Issue,b.dispatch,'choose',cmd)
+        for change in (dict(name='new.mkv'),dict(priority=1),dict(size=9)):
+            with patch.dict(self.fs[1],change):
+                self.assertRaises(b.Issue,b.dispatch,'choose',cmd)
+        self.assertRaises(b.Issue,b.dispatch,'choose',dict(hash=h,ids=[2]))
+        with patch.object(b.time,'monotonic',return_value=cmd['opened']+7201):
+            self.assertRaises(b.Issue,b.dispatch,'choose',cmd)
+        self.assertFalse(any(fields for _,fields in self.calls))
+
+    def test_picker_rechecks_after_budget_and_partial_change(self):
+        stage=b.add(dict(uri=uri,key='ln-tv-1',pick=True))
+        self.assertRaises(b.Issue,b.add,dict(uri=uri,key='ln-tv-2'))
+        cmd=dict(stage,ids=[2])
+        with patch.object(b,'check_space',side_effect=lambda *_:self.t.update(added_on=888)):
+            self.assertRaises(b.Issue,b.dispatch,'choose',cmd)
+        self.assertFalse(any(k in ('start','removeTags','filePrio') for k,_ in self.calls))
+        self.t.pop('added_on')
+        def lose_reply(method,*args):
+            result=self.q(method,*args)
+            if method=='filePrio':
+                raise b.Unavailable('offline')
+            return result
+        with patch.object(b,'q',lose_reply):
+            self.assertRaisesRegex(b.Issue,'Снято: 2',b.dispatch,'choose',cmd)
+        self.assertFalse(any(k in ('start','removeTags') for k,_ in self.calls))
+
+    def test_download_all_awaits_metadata_and_checks_queue(self):
+        def pending(method,*args):
+            result=self.q(method,*args)
+            if method=='add':
+                self.t.update(state='metaDL',size=0)
+            if method=='info?category=lampa':
+                other='e'*40
+                return [self.t,dict(self.t,hash=other,save_path=str(b.ROOT/other),tags=b.TAG,
+                                    state='queuedDL',size=10)]
+            return result
+        with patch.object(b,'q',pending),patch.object(b,'disk_free',return_value=20):
+            stage=b.add(dict(uri=uri,key='ln-tv-1'))
+            self.assertTrue(stage['allFiles'])
+            self.assertEqual(self.addargs['stopCondition'],'MetadataReceived')
+            self.assertEqual(b.dispatch('files',stage)['files'],[])
+            self.t.update(state='stoppedDL',size=18)
+            b.dispatch('files',stage)
+            self.assertIn('8 Б',b.dispatch('choose',stage)['notice'])
+            self.assertFalse(any(k in ('start','removeTags','filePrio') for k,_ in self.calls))
+            one=dict(hash=h,selection=stage['selection'],ids=[2])
+            self.assertEqual(b.dispatch('choose',one)['state'],'downloading')
+            self.assertEqual([x['priority'] for x in self.fs],[0,1,0])
+
+    def test_full_conflict_immediately_exposes_safe_recovery(self):
+        stage=b.add(dict(uri=uri,key='ln-tv-1',pick=True))
+        with patch.object(b,'check_binding',side_effect=b.Issue('Источник изменился')):
+            self.assertRaises(b.Issue,b.dispatch,'choose',dict(stage,allFiles=True))
+        self.assertTrue(b.dispatch('list',{})['items'][0]['reopenSelection'])
+        retry=b.dispatch('resume',dict(hash=h,key='ln-tv-1',addedOn=0,retryPicker=True))
+        self.assertRaises(b.Issue,b.dispatch,'choose',dict(stage,allFiles=True))
+        self.assertFalse(any(k in ('delete','start','removeTags','filePrio') for k,_ in self.calls))
+        b.dispatch('discard',dict(retry,confirm=True))
+        self.assertEqual([d['deleteFiles'] for k,d in self.calls if k=='delete'],['false'])
+
+    def test_picker_recovery_never_starts_automatically(self):
+        stage=b.add(dict(uri=uri,key='ln-tv-1',pick=True))
+        b.init_history()
+        self.assertTrue(b.dispatch('list',{})['items'][0]['reopenSelection'])
+        self.assertRaises(b.Issue,b.dispatch,'choose',dict(stage,ids=[2]))
+        retry=dict(hash=h,key='ln-tv-1',addedOn=0,retryPicker=True)
+        self.assertRaises(b.Issue,b.dispatch,'resume',dict(retry,addedOn=1))
+        again=b.dispatch('resume',retry)
+        self.assertNotEqual(stage['selection'],again['selection'])
+        self.assertFalse(any(k in ('start','removeTags','filePrio','delete') for k,_ in self.calls))
+        def timeout(method,*args):
+            if method=='start':
+                raise b.Unavailable('offline')
+            return self.q(method,*args)
+        with patch.object(b,'q',timeout):
+            self.assertTrue(b.dispatch('choose',dict(again,ids=[2]))['startPending'])
+        b.init_history()
+        self.assertTrue(b.dispatch('list',{})['items'][0]['startPending'])
+        with patch.dict(self.fs[1],name='new.mkv'):
+            self.assertRaises(b.Issue,b.dispatch,'resume',dict(hash=h,retryStart=True))
+        self.assertNotIn('start',[k for k,_ in self.calls])
+        self.assertEqual(b.dispatch('resume',dict(hash=h,retryStart=True))['state'],'downloading')
+        b.init_history()
+        self.assertFalse(b.pending_starts)
 
     def test_select(self):
         a=b.add(dict(uri=uri,pick=True,key='ln-tv-23'))
@@ -1529,7 +1628,7 @@ class Test(unittest.TestCase):
         b.dispatch('choose',dict(hash=h,ids=[2,3],selection=a['selection']))
         self.assertEqual([x['priority'] for x in self.fs],[0,1,1])
         self.assertFalse(b.dispatch('files',dict(hash=h))['pick'])
-        b.dispatch('choose',dict(hash=h,ids=[0]))
+        b.dispatch('choose',self.more(0))
         self.assertEqual([x['priority'] for x in self.fs],[1,1,1])
     def test_vault_accepts_existing_downloads_without_retagging(self):
         b.add(dict(uri=uri,key='ln-tv-123'))
@@ -1545,7 +1644,7 @@ class Test(unittest.TestCase):
     def test_dup(self):
         b.add(dict(uri=uri))
         self.assertTrue(b.add(dict(uri=uri,pick=True))['existing'])
-        self.assertEqual(self.addargs['stopCondition'],'None')
+        self.assertEqual(self.addargs['stopCondition'],'MetadataReceived')
         for key,val in [('category','radarr'),('tags',''),('save_path','/data/books')]:
             with patch.dict(self.t,{key:val}):
                 self.assertRaises(b.Issue,b.add,dict(uri=uri))

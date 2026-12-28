@@ -120,6 +120,7 @@ function show(title, rows, cancel) {
         onSelect:function(a){ if(a.onSelect) a.onSelect(); }});
 }
 function problem(t){
+    if(t.reopenSelection)return 'Выбор не завершён';
     if(t.failure==='binding')return 'Проверьте привязку раздачи';
     if(t.failure==='offline')return 'qBittorrent недоступен';
     if(t.recoveryRequired)return 'Проверьте раздачу в qBittorrent';
@@ -129,6 +130,7 @@ function problem(t){
     return {space:'Не хватило места',full:'Нет места на NAS',quota:'Лимит места',access:'Нет прав записи'}[t.failure] || 'Ошибка загрузки';
 }
 function recovery(t){
+    if(t.reopenSelection)return 'Откройте список заново или отмените выбор';
     if(t.recoveryRequired)return 'Проверьте метку выбора и загруженные файлы';
     if(t.startPending)return 'Повторите запуск выбранных файлов';
     if(t.selectionStuck)return 'Повторите докачку или проверьте очередь qBittorrent';
@@ -140,6 +142,7 @@ function recovery(t){
 }
 function retryLabel(t){
     if(preview || t.recoveryRequired)return '';
+    if(t.reopenSelection)return 'Выбрать файлы';
     if(t.startPending)return 'Повторить запуск';
     return t.selectionStuck?'Повторить докачку':t.state==='error'?'Возобновить':'';
 }
@@ -151,9 +154,12 @@ function selectionMessage(t){
 }
 function resumeDownload(t,done,fail){
     var request={hash:t.hash};
-    if(t.startPending)request.retryStart=true;
+    if(typeof t.addedOn==='number'){request.addedOn=t.addedOn;request.key=t.key;}
+    if(t.reopenSelection)request.retryPicker=true;
+    else if(t.startPending)request.retryStart=true;
     else if(t.selectionStuck)request.retrySelection=true;
     call('resume',request,function(result){
+        if(result.pick && result.selection)return done(result.selection);
         note(result.state?selectionMessage(result):'Запрос передан в qBittorrent');
         done();
     },fail);
@@ -593,6 +599,7 @@ function choiceFocus(box,i){
 function removeCard(node,d,context){
     var key=d.lnGroup, hashes=matches(key).map(function(t){return t.hash;});
     if(!hashes.length)return note('Карточка уже удалена');
+    if(matches(key).some(function(t){return t.reopenSelection;}))return note('Завершите или отмените выбор файлов в раздаче');
     if(matches(key).some(function(t){return t.recoveryRequired;}))return note('Проверьте раздачу в qBittorrent');
     var origin=L.Activity.active(), owns=beginOpening(), controller='ln_remove_card', done=false, token, request;
     var box=choiceBox('body','Удалить файлы?',d.title||d.name||matches(key)[0].name,

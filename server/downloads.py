@@ -2,6 +2,7 @@
 import http.client
 import ipaddress
 import sqlite3
+from contextlib import closing
 from functools import partial
 import base64, hashlib, hmac, json, os, re, secrets, shutil
 import threading, time, urllib.error
@@ -158,6 +159,74 @@ def failure(t):
 STOPPED = {'stoppedDL','pausedDL','stoppedUP','pausedUP'}
 DRAFT_WARNING = 'Проверьте раздачу в qBittorrent'
 pending_starts = {}
+CHANGED = 'Раздача изменилась. Откройте список заново.'
+
+
+def card_key(t):
+    keys = [k for k in flags(t) if k.startswith(('ln-tv-', 'ln-movie-'))]
+    check(not keys or len(keys)==1 and re.fullmatch('ln-(movie|tv)-[0-9]{1,14}', keys[0]), CHANGED)
+    return keys[0] if keys else ''
+
+
+def task_id(t):
+    return t['hash'], t.get('added_on'), card_key(t)
+
+
+def composition(fs):
+    rows = sorted((f['index'], f['name'], f['size']) for f in fs)
+    check(len({row[0] for row in rows}) == len(rows), CHANGED)
+    return hashlib.sha256(json.dumps(rows, separators=(',',':')).encode()).hexdigest()
+
+
+def selected_ids(fs):
+    return {f['index'] for f in fs if f['priority'] > 0}
+
+
+def selection_proof(t, fs, stamp):
+    # A signed snapshot avoids keeping one server-side token per live poll.
+    data = [stamp, task_id(t), t['state'] in STOPPED, composition(fs),
+            sorted((f['index'],f['priority']) for f in fs)]
+    return hmac.digest(KEY, json.dumps(data).encode(), 'sha256').hex()
+
+
+def check_proof(t, fs, d):
+    stamp, proof = d.get('opened'), d.get('choice')
+    check(type(stamp) is int and 0 <= time.monotonic()-stamp < 7200 and
+          isinstance(proof, str) and proof.isascii() and
+          hmac.compare_digest(proof, selection_proof(t, fs, stamp)), CHANGED)
+
+
+def init_pending():
+    # The draft itself is durable in qBittorrent (PICK). Once the user confirms
+    # a selection the tag disappears, so preserve the exact retry separately.
+    selections.clear()
+    pending_starts.clear()
+    with closing(sqlite3.connect(DB)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS pending_starts(
+            torrent TEXT PRIMARY KEY, added INTEGER, item TEXT NOT NULL,
+            manifest TEXT NOT NULL, wanted TEXT NOT NULL)""")
+        for h, added, key, digest, wanted in db.execute('SELECT torrent,added,item,manifest,wanted FROM pending_starts'):
+            try:
+                ids = json.loads(wanted)
+                if isinstance(ids,list) and ids and all(type(i) is int for i in ids):
+                    pending_starts[h] = ((h,added,key),digest,frozenset(ids))
+            except ValueError:
+                continue
+
+
+def remember_start(t, digest, wanted):
+    identity = task_id(t)
+    with closing(sqlite3.connect(DB)) as db, db:
+        db.execute('INSERT OR REPLACE INTO pending_starts VALUES(?,?,?,?,?)',
+                   (*identity,digest,json.dumps(sorted(wanted))))
+    pending_starts[t['hash']] = (identity,digest,frozenset(wanted))
+
+
+def forget_start(h):
+    if h in pending_starts:
+        with closing(sqlite3.connect(DB)) as db, db:
+            db.execute('DELETE FROM pending_starts WHERE torrent=?',(h,))
+        pending_starts.pop(h,None)
 
 
 def mixed_selection(t):
@@ -167,8 +236,17 @@ def mixed_selection(t):
             (t['state']=='queuedDL' and t['size']>0))
 
 
+def orphan_picker(t):
+    # A picker can outlive Vault, or appear after the add response timed out.
+    # An unclaimed PICK may only be explicitly reopened. Never auto-start it.
+    if PICK not in flags(t) or mixed_selection(t):
+        return False
+    entry = selections.get(t['hash'])
+    return not entry or entry['identity']!=task_id(t)
+
+
 def visible(t):
-    return PICK not in flags(t) or mixed_selection(t)
+    return PICK not in flags(t) or mixed_selection(t) or orphan_picker(t)
 
 
 def snapshot(t):
@@ -182,12 +260,14 @@ def snapshot(t):
         row['noPeers'] = True
     if mixed_selection(t):
         row.update(pick=False, failure='draft', recoveryRequired=True)
+    elif orphan_picker(t):
+        row.update(pick=False, failure='picker', reopenSelection=True, left=0, size=0)
     pending = pending_starts.get(t['hash'])
     if pending:
-        if PICK not in tags and t['state'] in STOPPED and pending[0]==t.get('added_on'):
+        if PICK not in tags and t['state'] in STOPPED and pending[0]==task_id(t):
             row['startPending'] = True
-        elif pending[0]!=t.get('added_on') or not t['state'].startswith('checking'):
-            pending_starts.pop(t['hash'],None)
+        elif pending[0]!=task_id(t) or not t['state'].startswith('checking'):
+            forget_start(t['hash'])
     return row
 
 # The picker needs qBittorrent metadata, but the task is not a library entry
@@ -198,14 +278,17 @@ selections = {}
 def begin_selection(t, existing, restore=None):
     h = t['hash']
     token = secrets.token_urlsafe(18)
-    selections[h] = (token, t.get('added_on'), time.monotonic()+7200, restore)
+    ready = files(h) if t['state'] in ('stoppedDL','pausedDL') else None
+    selections[h] = dict(token=token, identity=task_id(t), expires=time.monotonic()+7200,
+                         restore=restore, digest=composition(ready) if ready else None)
     return dict(hash=h, existing=existing, pick=True, selection=token)
 
 
 def check_selection(t, d):
     current = selections.get(t['hash'])
-    check(current and current[0]==d.get('selection') and current[1]==t.get('added_on')
+    check(current and current['token']==d.get('selection') and current['identity']==task_id(t)
           and PICK in flags(t), 'Выбор уже закрыт или открыт на другом устройстве')
+    return current
 
 
 def add(d):
@@ -228,32 +311,40 @@ def add(d):
         h = torrent_id(blob)
     else:
         h, args['urls'] = magnet(d.get('uri'))
+    key = d.get('key') or ''
+    check(isinstance(key,str) and (not key or re.fullmatch('ln-(movie|tv)-[0-9]{1,14}',key)))
+    source = archives.find(DB,h)
+    check(not source or source['key']==key, 'Раздача относится к другой карточке')
     t = get(h)
     if t:
         check(not restore, 'Раздача уже добавлена. Откройте список заново.')
+        check(not key or card_key(t)==key, 'Раздача открыта в другой карточке')
         if PICK in flags(t):
             check(not mixed_selection(t), DRAFT_WARNING)
-            check(not d.get('key') or snapshot(t)['key']==d['key'], 'Раздача открыта в другой карточке')
             return begin_selection(t, True)
         return dict(hash=h, existing=True, pick=False)
-    pick = d.get('pick') is True
     if CAT not in q('categories'):
         q('createCategory', dict(category=CAT, savePath=str(ROOT)))
-    tags = [TAG]
-    if pick:
-        tags.append(PICK)
-    if re.fullmatch('ln-(movie|tv)-[0-9]{1,14}', d.get('key','')):
-        tags.append(d['key'])
+    # Parser sizes and magnet xl values are only hints. Both modes must wait
+    # for the real file list; do not start an unbounded download in between.
+    tags = [TAG, PICK] + ([key] if key else [])
     args.update(category=CAT, tags=','.join(tags), autoTMM='false', savepath=str(ROOT / h),
-                useDownloadPath='false', stopped='true' if pick and blob else 'false',
-                stopCondition='MetadataReceived' if pick and not blob else 'None')
+                useDownloadPath='false', stopped='true' if blob else 'false',
+                stopCondition='None' if blob else 'MetadataReceived')
     q('add', args, blob)
     for _ in range(12):
         t = get(h)
         if t:
-            if pick and PICK in flags(t):
-                return begin_selection(t, False, restore)
-            return dict(hash=h, existing=False, pick=False)
+            check(card_key(t)==key and PICK in flags(t) and not mixed_selection(t), CHANGED)
+            ticket = begin_selection(t, False, restore)
+            if d.get('pick') is not True:
+                if selections[h]['digest']:
+                    result = choose(t, dict(ticket, allFiles=True))
+                    if result.get('pick'):
+                        return dict(ticket, notice=result['notice'])
+                    return dict(result,hash=h,existing=False,pick=False)
+                ticket['allFiles'] = True
+            return ticket
         time.sleep(.15)
     raise Issue('Добавление пока не подтверждено. Проверьте раздел «Скачанные».')
 
@@ -265,6 +356,10 @@ def files(h):
 def bytes_needed(manifest, wanted):
     return sum(max(1,round(f['size']*(1-f['progress']))) for f in manifest
                if f['index'] in wanted and f['size']>0 and f['progress']<1)
+
+
+class InsufficientSpace(Issue):
+    pass
 
 
 def check_space(t, needed):
@@ -280,71 +375,81 @@ def check_space(t, needed):
             amount = f'{(deficit+1024**2-1)//1024**2} МБ'
         else:
             amount = f'{deficit} Б'
-        raise Issue('Недостаточно места для выбранных файлов. Освободите ещё ' + amount + ' на NAS.')
+        raise InsufficientSpace('Недостаточно места для выбранных файлов. Освободите ещё ' + amount + ' на NAS.')
 
 
-def verify_download(h, original, wanted, recover):
+def confirmed_files(identity, digest, wanted, draft=False):
+    # Re-read after the (potentially slow) budget query and each WebUI wait.
+    h = identity[0]
+    fs = files(h)
+    t = get(h)
+    check(t and task_id(t)==identity and (PICK in flags(t))==draft and
+          composition(fs)==digest and selected_ids(fs)==wanted, CHANGED)
+    if draft:
+        check(t['state'] in ('stoppedDL','pausedDL') and not mixed_selection(t), DRAFT_WARNING)
+    check_binding(t,fs)
+    return t,fs
+
+
+def verify_download(identity, digest, wanted, recover):
+    h = identity[0]
     # qBittorrent publishes priorities before switching from upload to download.
     # Only an explicit choice/retry can wake a stale seed, never a library poll.
     for attempt in range(2):
         for n in range(5):
             t = get(h)
-            check(t and t.get('added_on')==original.get('added_on'),
-                  'Раздача изменилась. Откройте список заново.')
+            check(t and task_id(t)==identity, CHANGED)
             check(PICK not in flags(t), DRAFT_WARNING)
             if t['state'] not in SEEDING and not t['state'].startswith(('stopped','paused')):
                 break
             if n<4:
                 time.sleep(.2)
         fs = files(h)
-        check({f['index'] for f in fs if f['priority']>0}==wanted,
-              'Выбор файлов изменился. Откройте список заново.')
+        check(composition(fs)==digest and selected_ids(fs)==wanted, CHANGED)
         result = dict(snapshot(t), **selection_totals(t,fs))
         if (attempt or not recover or not result.get('selectionStuck') or
                 t.get('force_start') or t['state']=='forcedUP' or t['dlspeed']>0):
             break
         check_space(t,result['left'])
         # Recheck ownership, queue state and selection just before stopping.
-        current = get(h)
-        check(current and current.get('added_on')==t.get('added_on') and PICK not in flags(current))
-        latest = files(h)
-        check({f['index'] for f in latest if f['priority']>0}==wanted,
-              'Выбор файлов изменился. Откройте список заново.')
+        current,latest = confirmed_files(identity,digest,wanted)
         if (current['state']!=t['state'] or current.get('force_start') or current['dlspeed']>0
                 or not selection_totals(current,latest).get('selectionStuck')):
             continue
         q('stop',dict(hashes=h))
         for n in range(8):
             current = get(h)
-            check(current and current.get('added_on')==t.get('added_on') and PICK not in flags(current),
-                  'Раздача изменилась. Проверьте её в qBittorrent.')
-            if current['state'].startswith(('stopped','paused')):
-                check({f['index'] for f in files(h) if f['priority']>0}==wanted,
-                      'Выбор изменился. Раздача остановлена, проверьте её в qBittorrent.')
-                q('start',dict(hashes=h))
-                break
+            check(current and task_id(current)==identity and PICK not in flags(current), CHANGED)
+            if current['state'] in STOPPED:
+                current,_ = confirmed_files(identity,digest,wanted)
+                check(current['state'] in STOPPED, CHANGED)
+                remember_start(current,digest,wanted)
+                return start_selected(current,digest,wanted)
             if current['state'] not in SEEDING:
                 break
             time.sleep(.15)
     return dict(ok=True, **{k:result[k] for k in ('state','progress','left','speed','selectionStuck','failure') if k in result})
 
 
-def start_selected(t, wanted):
+def start_selected(t, digest, wanted):
     # Removal of the draft tag is irreversible from the picker's perspective.
     # A timeout here may mean qBittorrent already started. Never auto-retry.
     h = t['hash']
+    identity = task_id(t)
+    t, _ = confirmed_files(identity,digest,wanted)
+    check(t['state'] in STOPPED, CHANGED)
     try:
         q('start', dict(hashes=h))
     except (Issue, OSError, http.client.HTTPException):
         return dict(ok=True, state=t['state'], startPending=True)
     try:
-        result = verify_download(h,t,wanted,False)
+        result = verify_download(identity,digest,wanted,False)
     except (Unavailable, OSError, http.client.HTTPException):
         return dict(ok=True, state=t['state'], startPending=True)
     if result['state'] in STOPPED:
         result['startPending'] = True
     elif not result['state'].startswith('checking'):
-        pending_starts.pop(h,None)
+        forget_start(h)
     return result
 
 
@@ -409,81 +514,138 @@ def check_restored_manifest(source, t, manifest, restore, ids):
           'Список файлов изменился. Откройте раздачу заново.')
 
 
-def selected(h, t, ids, restore=None):
+def apply_priorities(identity, digest, active, groups, initial):
+    # qBittorrent has no compare-and-set. If a batch partly succeeded, show
+    # what the same task now contains instead of compensating on a new one.
+    h = identity[0]
+    expected = active.copy()
+    wrote = False
+    try:
+        current, fs = confirmed_files(identity,digest,active,initial)
+        check(current['state'] not in ('error','missingFiles','moving'), CHANGED)
+        for group, pr in groups:
+            group = sorted(group)
+            for i in range(0,len(group),200):
+                batch = group[i:i+200]
+                wrote = True
+                q('filePrio',dict(hash=h,id='|'.join(map(str,batch)),priority=pr))
+                if pr:
+                    expected.update(batch)
+                else:
+                    expected.difference_update(batch)
+                for _ in range(10):
+                    if selected_ids(files(h)) == expected:
+                        break
+                    time.sleep(.15)
+                current,fs = confirmed_files(identity,digest,expected,initial)
+                check(current['state'] not in ('error','missingFiles','moving'), CHANGED)
+        return current,fs
+    except (Issue,OSError,http.client.HTTPException) as cause:
+        if not wrote:
+            raise
+        report = 'Проверьте выбор файлов в qBittorrent.'
+        try:
+            fs = files(h)
+            current = get(h)
+            if current and task_id(current)==identity and composition(fs)==digest:
+                selected = selected_ids(fs)
+                report = f'Добавлено файлов: {len(selected-active)}. Снято: {len(active-selected)}.'
+        except (Issue,OSError,http.client.HTTPException):
+            pass
+        raise Issue('Выбор не подтверждён. '+report+' Откройте список заново.') from cause
+
+
+def choose(t,d):
+    if d.get('allFiles') is not True:
+        return apply_choice(t,d)
+    # No interactive picker will remain open after a failed automatic start.
+    # Release only this request's token; leave PICK visible for safe recovery.
+    check_selection(t,d)
+    try:
+        return apply_choice(t,d)
+    except (Issue, OSError, http.client.HTTPException, sqlite3.Error):
+        selections.pop(t['hash'],None)
+        raise
+
+
+def apply_choice(t,d):
+    identity = task_id(t)
+    h = identity[0]
     initial = PICK in flags(t)
-    if initial:
+    if initial or d.get('selection'):
+        opening = check_selection(t,d)
+        check(opening['expires']>time.monotonic(), CHANGED)
         check(t['state'] in ('stoppedDL','pausedDL'),
               'Дождитесь получения списка файлов и остановки раздачи')
-    else:
-        check(t['state'] not in ('error','missingFiles','moving'), 'Проверьте состояние раздачи')
     fs = files(h)
+    digest = composition(fs)
+    restore = d.get('restore')
+    if initial:
+        check(restore==opening['restore'] and digest==opening['digest'], CHANGED)
+    else:
+        check_proof(t,fs,d)
+    saved = check_binding(t,fs)
+    all_ids = {f['index'] for f in fs}
+    full = d.get('allFiles') is True
+    check(not full or (initial and restore is None))
+    ids = list(all_ids) if full else d.get('ids')
     check(isinstance(ids, list) and ids and all(type(i) is int for i in ids))
     wanted = set(ids)
-    all_ids = {f['index'] for f in fs}
     check(wanted <= all_ids and any(f['index'] in wanted and video(f) for f in fs),
           'Выберите хотя бы один видеофайл')
-    active = {f['index'] for f in fs if f['priority'] > 0}
-    if initial:
-        check(restore == selections[h][3], 'Выбранный файл изменился. Откройте раздачу заново.')
+    active = selected_ids(fs)
     if restore is not None:
-        saved = archives.find(DB, h)
         check(isinstance(restore, dict) and set(restore) == {'id', 'name', 'size'} and
               saved and saved['restorable'] and len(ids) == 1 and
               archives.same_file(saved, restore['name'], restore['size'], restore['id']),
               'Список файлов изменился. Откройте раздачу заново.')
         check_restored_manifest(saved, t, fs, restore, ids)
-    groups = [(wanted, 1), (all_ids - wanted, 0)] if initial else [(wanted - active, 1)]
-    if not initial:
-        wanted |= active
-    if initial or wanted!=active or t['state'] in STOPPED:
-        check_space(t,bytes_needed(fs,wanted))
-    for group, pr in groups:
-        group = sorted(group)
-        for i in range(0, len(group), 200):
-            q('filePrio', dict(hash=h, id='|'.join(map(str,group[i:i+200])), priority=pr))
-    for _ in range(10):
-        confirmed = files(h)
-        if {f['index'] for f in confirmed if f['priority'] > 0} == wanted:
-            break
-        time.sleep(.15)
+    groups = [(wanted - active, 1)]
+    if initial:
+        groups.append((active - wanted, 0))
     else:
-        raise Issue('Выбор не подтверждён клиентом. Проверьте список файлов.')
-    original = t
-    t = get(h)
-    check(t and t.get('added_on')==original.get('added_on'), 'Раздача изменилась')
-    if restore is not None:
-        check_restored_manifest(saved, t, confirmed, restore, ids)
+        wanted |= active
+    restart = not initial and wanted!=active and t['state'] in STOPPED
+    if initial or wanted!=active or t['state'] in STOPPED:
+        try:
+            check_space(t,bytes_needed(fs,wanted))
+        except InsufficientSpace as exc:
+            if full:
+                return dict(pick=True,notice=str(exc))
+            raise
+    counts_cache.pop(h,None)
+    totals_cache.pop(h,None)
+    current,_ = apply_priorities(identity,digest,active,groups,initial)
     if not initial:
-        check(PICK not in flags(t))
-        if wanted!=active and t['state'] in STOPPED and original['state'] in STOPPED:
-            q('start', dict(hashes=h))
-        return verify_download(h,original,wanted,wanted!=active)
-    check(PICK in flags(t) and t['state'] in STOPPED and not mixed_selection(t), DRAFT_WARNING)
-    # Record the exact selection before sending the request. If the reply is
-    # lost, a later read can offer a retry only for the same untagged pause.
-    pending_starts[h] = (t.get('added_on'), frozenset(wanted))
+        if restart and current['state'] in STOPPED:
+            remember_start(current,digest,wanted)
+            return start_selected(current,digest,wanted)
+        return verify_download(identity,digest,wanted,wanted!=active)
+    # Write the retry marker before removing PICK. A lost reply can only be
+    # retried explicitly and against the same card and exact file selection.
+    remember_start(current,digest,wanted)
+    confirmed_files(identity,digest,wanted,True)
     try:
         q('removeTags', dict(hashes=h, tags=PICK))
-    except (Unavailable, OSError, http.client.HTTPException):
+    except (Unavailable,OSError,http.client.HTTPException):
         current = get(h)
         if not current or PICK in flags(current):
             raise
     for _ in range(10):
         current = get(h)
-        check(current and current.get('added_on')==original.get('added_on'), DRAFT_WARNING)
+        check(current and task_id(current)==identity, CHANGED)
         if PICK not in flags(current):
             break
         check(current['state'] in STOPPED, DRAFT_WARNING)
         time.sleep(.15)
     else:
         raise Issue('Метка выбора ещё не снята. Проверьте раздачу в qBittorrent.')
+    selections.pop(h,None)
+    current,final = confirmed_files(identity,digest,wanted)
     check(current['state'] in STOPPED, DRAFT_WARNING)
-    final = files(h)
-    check({f['index'] for f in final if f['priority']>0}==wanted, DRAFT_WARNING)
-    if restore is not None:
-        check_restored_manifest(saved, current, final, restore, ids)
-    result = start_selected(current,wanted)
-    mirror_source(current,final,archives.find(DB,h))
+    result = start_selected(current,digest,wanted)
+    if not full:
+        mirror_source(current,final,archives.find(DB,h))
     return result
 
 
@@ -599,6 +761,7 @@ def init_history():
     store.init_history(DB, SYNC_ORIGIN)
     archives.init(DB)
     privacy_retry.clear()
+    init_pending()
 
 
 def history(h):
@@ -1000,22 +1163,26 @@ def cancel_metadata(h, t, d):
 
 def discard(h, t, d):
     check(d.get('confirm') is True, 'Подтвердите удаление незавершённого выбора')
-    check_selection(t, d)
+    entry = check_selection(t, d)
     check(not mixed_selection(t), DRAFT_WARNING)
     check(PICK in flags(t) and t['state'] in ('stoppedDL','pausedDL','metaDL','forcedMetaDL','queuedDL','error') and t['progress']==0
           and t.get('completed',0)==0, 'Можно убрать только остановленную задачу без скачанных данных')
-    check(not any(f['progress']>0 for f in files(h)), 'В раздаче уже есть загруженные файлы')
+    fs = files(h)
+    check(entry['digest'] in (None,composition(fs)), CHANGED)
+    check(not any(f['progress']>0 for f in fs), 'В раздаче уже есть загруженные файлы')
     # Re-check after the file query in case another client started it.
     current = get(h)
     check(current and PICK in flags(current) and not mixed_selection(current)
           and current['state']==t['state'] and current['progress']==0
           and current.get('completed',0)==0 and current.get('added_on')==t.get('added_on'),
           'Задача изменилась. Обновите список.')
+    check_selection(current,d)
     return remove_empty(h)
 
 
 def remove_empty(h):
     q('delete', dict(hashes=h, deleteFiles='false'))
+    forget_start(h)
     totals_cache.pop(h, None)
     selections.pop(h, None)
     counts_cache.pop(h, None)
@@ -1030,10 +1197,10 @@ def expire_selections():
     # A closed WebView or a lost response may prevent the explicit Back request.
     # No polling of qBittorrent when there is no abandoned picker.
     with LOCK:
-        expired = [(h, token) for h, (token, _, until, _) in selections.items() if until<=time.monotonic()]
+        expired = [(h, entry['token']) for h, entry in selections.items() if entry['expires']<=time.monotonic()]
     for h, token in expired:
         with LOCK:
-            if not selections.get(h) or selections[h][0]!=token:
+            if not selections.get(h) or selections[h]['token']!=token:
                 continue
             try:
                 t = get(h)
@@ -1154,7 +1321,7 @@ def confirmed_delete(d):
     archives.remember(DB, key, rows, public)
     q('delete',dict(hashes='|'.join(hashes),deleteFiles='true'))
     for h in hashes:
-        pending_starts.pop(h,None)
+        forget_start(h)
         counts_cache.pop(h,None)
         totals_cache.pop(h,None)
     for _ in range(15):
@@ -1184,9 +1351,11 @@ def list_catalog(d):
                 return offline_archive(scope)
             torrents = [t for t in inventory if owned(t) and visible(t)]
             live = {t['hash'] for t in torrents}
-            for cache in (counts_cache,totals_cache,pending_starts,privacy_retry):
+            for cache in (counts_cache,totals_cache,privacy_retry):
                 for h in cache.keys() - live:
                     cache.pop(h,None)
+            for h in pending_starts.keys() - live:
+                forget_start(h)
         # One SQLite snapshot per list. Never hold the qBittorrent lock here.
         sources = archives.sources(DB, scope=scope)
         saved = {h for h in sources.keys() - live if not sources[h].get('damaged')}
@@ -1317,37 +1486,40 @@ def dispatch(route, d):
         if offline:
             raise Unavailable('qBittorrent временно недоступен')
     check(t, 'Загрузка больше не найдена')
-    if mixed_selection(t):
+    if mixed_selection(t) or orphan_picker(t):
+        if route=='resume' and d.get('retryPicker') is True and orphan_picker(t):
+            check(d.get('key')==card_key(t) and d.get('addedOn')==(t.get('added_on') or 0), CHANGED)
+            return begin_selection(t,True)
         check(route=='files' and not d.get('selection'), DRAFT_WARNING)
         return dict(snapshot(t), instance=INSTANCE, files=[], history={}, historyRev=0)
     if route == 'resume':
+        check(not d.get('retryPicker'), CHANGED)
+        identity = task_id(t)
+        if 'key' in d or 'addedOn' in d:
+            check(d.get('key')==identity[2] and d.get('addedOn')==(identity[1] or 0), CHANGED)
         if d.get('retryStart') is True:
             check(snapshot(t).get('startPending'), 'Состояние раздачи изменилось')
-            wanted = pending_starts[h][1]
-            fs = files(h)
-            check({f['index'] for f in fs if f['priority']>0}==wanted, DRAFT_WARNING)
+            _, digest, wanted = pending_starts[h]
+            _, fs = confirmed_files(identity,digest,wanted)
             check_space(t,bytes_needed(fs,wanted))
-            current = get(h)
-            check(current and snapshot(current).get('startPending'), 'Состояние раздачи изменилось')
-            check({f['index'] for f in files(h) if f['priority']>0}==wanted, DRAFT_WARNING)
+            current, _ = confirmed_files(identity,digest,wanted)
+            check(snapshot(current).get('startPending'), 'Состояние раздачи изменилось')
             counts_cache.pop(h,None)
-            return start_selected(current,wanted)
+            return start_selected(current,digest,wanted)
         if d.get('retrySelection') is True:
             check(PICK not in flags(t) and t['state'] in SEEDING, 'Состояние раздачи изменилось')
-            fs = files(h)
+            fs = checked_files(t)
             check(selection_totals(t,fs).get('selectionStuck'), 'Нет ожидающих файлов')
             counts_cache.pop(h,None)
-            return verify_download(h,t,{f['index'] for f in fs if f['priority']>0},True)
+            return verify_download(identity,composition(fs),selected_ids(fs),True)
         check(t['state']=='error' and PICK not in flags(t),
               'Состояние изменилось. Возобновить можно только раздачу с ошибкой.')
-        fs = files(h)
-        wanted = {f['index'] for f in fs if f['priority']>0}
-        needed = bytes_needed(fs,wanted) if fs else remaining(t)
-        check_space(t,max(1,needed))
-        current = get(h)
-        check(current and current.get('added_on')==t.get('added_on') and
-              current['state']=='error' and PICK not in flags(current), 'Состояние раздачи изменилось')
-        check({f['index'] for f in files(h) if f['priority']>0}==wanted, DRAFT_WARNING)
+        fs = checked_files(t)
+        digest, wanted = composition(fs), selected_ids(fs)
+        check(fs and wanted, 'Откройте выбор заново из торрентов')
+        check_space(t,max(1,bytes_needed(fs,wanted)))
+        current,_ = confirmed_files(identity,digest,wanted)
+        check(current['state']=='error', CHANGED)
         q('start', dict(hashes=h))
         counts_cache.pop(h, None)
         return dict(ok=True)
@@ -1367,13 +1539,7 @@ def dispatch(route, d):
     if route == 'discard':
         return discard(h, t, d)
     if route == 'choose':
-        if PICK in flags(t) or d.get('selection'):
-            check_selection(t,d)
-        counts_cache.pop(h, None)
-        totals_cache.pop(h, None)
-        result = selected(h, t, d.get('ids'), d.get('restore'))
-        selections.pop(h,None)
-        return result
+        return choose(t,d)
     check(route == 'files')
     data = dict(snapshot(t), instance=INSTANCE)
     # Live diagnostics belong only to the open release, never to the counts cache.
@@ -1398,7 +1564,14 @@ def dispatch(route, d):
         manifest = files(h)
         if data['pick']:
             data['fileCount'] = len(manifest)
+            if manifest and d.get('selection'):
+                entry = check_selection(t,d)
+                digest = composition(manifest)
+                check(entry['digest'] in (None,digest), CHANGED)
+                entry['digest'] = digest
         else:
+            data['opened'] = int(time.monotonic())
+            data['choice'] = selection_proof(t,manifest,data['opened'])
             data.update(selection_totals(t,manifest))
             source = mirror_source(t,manifest,archives.find(DB,h))
         extras = {}

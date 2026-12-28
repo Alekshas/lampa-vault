@@ -18,6 +18,7 @@ class SavedSourceTest(unittest.TestCase):
     def setUp(self):
         fixture.Test.setUp(self)
         vault.add(dict(uri=fixture.uri, key=self.key))
+        self.calls.clear()
         self.t.update(magnet_uri=fixture.uri, added_on=123)
         self.fs[0]['name'] = 'S02E04.mkv'
         self.fs[1].update(name='След.3589.mkv', priority=0)
@@ -167,7 +168,8 @@ class SavedSourceTest(unittest.TestCase):
         self.assertTrue(detail['files'][1]['archived'])
         stream = vault.dispatch('online', dict(self.request, **self.second))
         self.assertTrue(stream['proof'])
-        vault.dispatch('choose', dict(hash=self.h, ids=[2], restore=self.second))
+        vault.dispatch('choose', dict(hash=self.h, ids=[2], restore=self.second,
+                                     opened=detail['opened'], choice=detail['choice']))
         self.assertEqual([f['priority'] for f in self.fs], [1, 1, 0])
 
     def test_cancel_restore_is_non_destructive(self):
@@ -342,9 +344,9 @@ class CaptureTest(unittest.TestCase):
     def test_partial_native_manifest_maps_by_unique_relative_path(self):
         vault.dispatch('source',self.pick)
         target=dict(id=0,name=self.pick['name'],size=6)
+        self.fs[1].update(name='S01E01.mkv')
         start=vault.dispatch('add',dict(archive=self.h,key=self.key,pick=True,restore=target))
         self.t['infohash_v1']=self.h
-        self.fs[1].update(name='S01E01.mkv')
         args=dict(start,ids=[2],restore=target)
         self.assertRaises(vault.Issue,vault.dispatch,'choose',dict(args,ids=[0]))
         with patch.dict(self.fs[2],name='S01E01.mkv'):
@@ -358,9 +360,11 @@ class CaptureTest(unittest.TestCase):
         vault.dispatch('source',self.pick)
         with closing(sqlite3.connect(vault.DB)) as db,db:
             db.execute("INSERT INTO progress VALUES(1,?,0,3,20,15)", (self.h,))
-        vault.add(dict(uri=fixture.uri,key=self.key))
-        self.t['infohash_v1']=self.h
         self.fs[1].update(name='S01E01.mkv')
+        self.assertRaises(vault.Issue,vault.add,dict(uri=fixture.uri,key=self.key))
+        self.assertFalse(any(k in ('start','removeTags','filePrio') for k,_ in self.calls))
+        # Also cover a task started directly from the WebUI.
+        self.t.update(infohash_v1=self.h, tags=vault.TAG+','+self.key,state='downloading')
         self.assertRaises(vault.Issue,vault.dispatch,'files',dict(hash=self.h))
         self.assertTrue(archives.find(vault.DB,self.h)['torrserverArchive'])
         self.assertEqual(vault.history(self.h)['0']['time'],3)

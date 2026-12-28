@@ -34,9 +34,10 @@ function add(el,m,pick,where) {
                 else refresh();
                 return;
             }
-            if(!t.pick && !(pick && t.existing))note(t.existing?'Раздача уже в «Скачанных»':'Добавлено в «Скачанные»');
+            if(t.notice)note(t.notice);
+            if(!t.pick && !(pick && t.existing))note(t.startPending?selectionMessage(t):t.existing?'Раздача уже в «Скачанных»':'Добавлено в «Скачанные»');
             if(!t.pick)refresh(function(){invalidate();});
-            if(t.pick || t.existing)details(t.hash,where,data.key,pick && t.existing && !t.pick,false,undefined,false,t.selection);
+            if(t.pick || t.existing)details(t.hash,where,data.key,pick && t.existing && !t.pick,false,undefined,false,t.selection,t.allFiles);
         },fail);
     }
     if(link.uri){data.uri=link.uri;send();return;}
