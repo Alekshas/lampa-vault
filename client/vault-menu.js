@@ -138,8 +138,9 @@ function vaultLong(node,d,context){
         return {title:detail && checked?'Убрать из «'+label+'»':label,icon:icon,checked:checked,run:function(){change(kind);}};
     }
     function lists(render,index){
-        var options=[status('later','На потом',vaultIcons.later,true),status('watching','Смотрю',vaultIcons.play,true),
+        var options=[status('watching','Смотрю',vaultIcons.play,true),
             status('watched','Просмотрено',vaultIcons.eye,true)];
+        if(vaultCanWait(entry) || entry.later)options.unshift(status('later','На потом',vaultIcons.later,true));
         options[0].heading='Мои списки';
         render(options,0,function(redraw){redraw(rows,index);});
     }
@@ -148,7 +149,7 @@ function vaultLong(node,d,context){
     if(tasks.length)rows.push({title:'Файлы',icon:diskIcon,
         run:function(){openFiles(key,context.where,true);}});
     if(!d.lnLocal && vaultKnown(d) && vaultLocal() && L.Favorite && L.Favorite.toggle){
-        if(!tasks.length && !entry.watching)rows.push(status('later','На потом',vaultIcons.later));
+        if(vaultCanWait(entry))rows.push(status('later','На потом',vaultIcons.later));
         var like=status('liked','Нравится',vaultIcons.heart);
         like.divider=!!tasks.length;
         rows.push(like,{title:'Мои списки',icon:vaultIcons.lists,stay:true,run:lists});

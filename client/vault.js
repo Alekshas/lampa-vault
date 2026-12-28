@@ -94,6 +94,11 @@ function vaultProfile(){
     function isMark(type){return ['look','continued','viewed','scheduled','thrown'].indexOf(type)>=0;}
     return {typed:typed,points:points};
 }
+// Keep imported bookmarks intact. Hiding a queued title from the backlog
+// must never write a removal to the shared profile.
+function vaultCanWait(e){
+    return !(e.rows && e.rows.length || e.watching || e.watched);
+}
 function vaultEntries(){
     var profile=vaultProfile(), all=profile.typed;
     function include(t){
@@ -174,7 +179,8 @@ function vaultHint(bar,key,rows,state){
     function has(type){return (fav[type]||[]).some(function(i){return String(i)===id;});}
     if(news){
         glyph=vaultIcons.fresh;text=news.label+' · Сезон '+news.season;
-    }else if(has('like') || has('viewed') || has('wath') || has('scheduled')){
+    }else if(has('like') || has('viewed') || ((has('wath') || has('scheduled')) &&
+        !matches(key).length && !state.resume && !has('look') && !has('continued'))){
         var watched=vaultDate(vaultDates['history:'+id]);
         glyph=has('like')?vaultIcons.heart:has('viewed')?vaultIcons.check:vaultIcons.later;
         text=(has('like')?'Нравится':has('viewed')?'Просмотрено':'На потом')+
