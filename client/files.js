@@ -206,6 +206,32 @@ function restoreFile(t,f,where){
         waitForFiles(h,selection,where,choose,fail,current);
     },fail);
 }
+// The saved list may contain just one previously played file. Get the full
+// manifest from a stopped, ticketed task before offering a size or a picker.
+function prepareArchive(t,current,ready,failed){
+    if(preview || t.qbtOffline || !t.archived || !t.restorable || !t.sourceRev)
+        return failed('Раздача недоступна для скачивания');
+    if(pending)return failed('Дождитесь завершения запроса');
+    var h=t.hash, selection;
+    function fail(msg){
+        pending=false;
+        if(selection)cancelSelection(h,selection);
+        if(current())failed(msg);
+    }
+    pending=true;
+    call('add',{archive:h,key:t.key,pick:true,sourceRev:t.sourceRev},function(ticket){
+        pending=false;
+        if(ticket.hash!==h || ticket.existing || !ticket.pick || !ticket.selection)
+            return fail('Раздача изменилась. Откройте список заново.');
+        selection=ticket.selection;
+        if(!current())return cancelSelection(h,selection);
+        waitForFiles(h,selection,'ln_seasons',function(row){
+            if(!row.pick || row.hash!==h || row.key!==t.key || !(row.fullSize>0) || !(row.fileCount>0))
+                return fail('Список файлов изменился. Откройте раздачу заново.');
+            ready(row,selection);
+        },fail,current,function(restore){if(current())failed(null,!restore);});
+    },fail);
+}
 // Imported TorrServer films can have an earlier Lampa position but no
 // Vault checkpoint. Use it only as a launch hint, never over a reset.
 function archivedMoviePoint(t,f,history){
@@ -325,7 +351,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         }
         function layout(){
             col=page?Math.min(page.columns,episodeColumns()):episodeColumns();
-            if(page && /^(task|releases|history)$/.test(page.mode) && window.innerWidth<520)col=1;
+            if(page && /^(task|releases|history|archive)$/.test(page.mode) && window.innerWidth<520)col=1;
             grid.css('grid-template-columns','repeat('+col+', minmax(0,1fr))');
             fileRows=!page && g && g.number<0?groupRows(g,col):[];
         }
@@ -471,7 +497,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(t.archived){
                 var saved=card(knownTitle || releaseTitle(t),t.name,function(){
                     taskIndex=i;taskPage(t.hash);
-                },'ln-release','ОК — открыть список файлов');
+                },'ln-release','ОК — действия с раздачей');
                 saved.meta=t.qbtOffline?'qBittorrent недоступен':'Сохранённая раздача';
                 saved.hash=t.hash;
                 return saved;
@@ -523,6 +549,55 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 return canStream(files[0])?'stream':'waiting';
             return '';
         }
+        function downloadArchive(t,full){
+            if(!alive() || busy || ask)return;
+            var view=page;
+            function current(){return alive() && page===view;}
+            function restore(msg,quiet){
+                busy=false;
+                if(!current() || quiet)return;
+                L.Controller.toggle('ln_seasons');
+                if(msg)note(msg);
+            }
+            busy=true;
+            foot.text('Получаю список файлов…');
+            prepareArchive(t,current,function(row,ticket){
+                function discard(){cancelSelection(t.hash,ticket);}
+                function choose(){
+                    close();
+                    openSeasons(key,where,null,null,false,{task:row,title:title,selection:ticket,
+                        back:function(){back(where);discard();}});
+                }
+                if(!full)return choose();
+                restore();
+                if(!current())return discard();
+                var amount=counted(row.fileCount,'файл','файла','файлов')+' · '+volume(row.fullSize);
+                var box=choiceBox(root,'Скачать всю раздачу?',t.name,amount,'Скачать',function(yes){
+                    if(ask===box)answer(yes);
+                });
+                box.el.addClass('ln-online');
+                box.stop=discard;
+                box.download=function(){
+                    busy=true;
+                    foot.text('Передаю запрос в qBittorrent…');
+                    submitChoice(row,{hash:t.hash,selection:ticket,allFiles:true},function(result){
+                        busy=false;
+                        if(result.pick){
+                            if(!current())return discard();
+                            note(result.notice);
+                            return choose();
+                        }
+                        if(current()){note(selectionMessage(result));reload();}
+                        else refresh(function(){invalidate();});
+                    },function(msg){discard();restore(msg);});
+                };
+                ask=box;
+                L.Controller.collectionSet(box.el);askFocus(0);
+                readSpace(function(space){
+                    if(ask===box && current())box.el.find('small').text(amount+' · '+spaceLine(space,row.fullSize).replace(/(\d)\.(\d)/g,'$1,$2'));
+                });
+            },restore);
+        }
         function taskPage(h,keepTop,selectedFile){
             var t=currentTask(h);
             if(!alive())return;
@@ -532,14 +607,24 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 if(t.torrserverArchive && !files.length)options.push(card('Мои торренты','Список файлов пока недоступен',function(){
                     exit();L.Activity.push({component:'mytorrents',title:'Мои торренты',page:1});
                 }));
-                files.forEach(function(f){
-                    var item=card(caption(t,f) || f.name.split('/').pop(),status({t:t,f:f}),function(){
-                        fileMenu(h,f.id);
-                    },'ln-file',f.name);
+                if(!preview && !t.qbtOffline && t.restorable && t.sourceRev){
+                    options.push(card('Скачать раздачу','Все файлы',function(){downloadArchive(t,true);},
+                        '','Перед скачиванием покажем полный размер'));
+                    options.push(card(tv?'Выбрать серии':'Выбрать файлы','',function(){downloadArchive(t,false);},
+                        '','Скачать только отмеченные файлы'));
+                }
+                // Movies have no season grid. Keep playback and history reachable.
+                function movieAction(f){
+                    var item=card(files.length===1?'Открыть фильм':f.name.split('/').pop(),
+                        status({t:t,f:f}),function(){fileMenu(h,f.id);},'ln-file',f.name);
                     item.more=function(){fastSaved(h,f.id);};
-                    options.push(item);
-                });
-                options.push(card('Найти другую раздачу','',searchFiles));
+                    return item;
+                }
+                if(!tv && files.length===1)options.unshift(movieAction(files[0]));
+                if(!tv && files.length>1)options.unshift(card('Файлы фильма','',function(){
+                    panel(t.name,files.map(movieAction),function(){taskPage(h);},'archive');
+                }));
+                options.push(card('Найти другую раздачу',t.restorable?'':'Эту ссылку нельзя использовать повторно',searchFiles));
                 panel('Сохранённая раздача · '+t.name,options,solo?exit:releases,'archive',2,0,keepTop);
                 return;
             }
@@ -910,11 +995,12 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         }
         function answer(yes){
             if(!ask || !alive() || busy)return;
-            if(yes && (ask.token || ask.cancelTask) && (document.hidden || !ask.el[0].getClientRects().length ||
+            if(yes && (ask.token || ask.cancelTask || ask.download) && (document.hidden || !ask.el[0].getClientRects().length ||
                 (L.Controller.enabled && L.Controller.enabled().name!=='ln_seasons')))yes=false;
             if(yes && ask.start)return ask.start();
             var box=ask;ask=null;
             box.el.remove();L.Controller.collectionSet(root);focus();
+            if(yes && box.download)return box.download();
             if(box.stop)box.stop();
             if(yes && box.token)change('delete',{token:box.token,confirm:true});
             if(yes && box.cancelTask)change('cancel',box.cancelTask);
@@ -1449,7 +1535,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
 }
 // Metadata can arrive well after the initial magnet request. Keep the
 // same selection alive, with at most one outstanding read per dialog.
-function waitForFiles(h,selection,where,ready,failed,current){
+function waitForFiles(h,selection,where,ready,failed,current,cancelled){
     var started=Date.now(), request, timer, overlay, closed=false, controller='ln_metadata';
     pending=true;
     var reason='За 2 минуты список файлов не получен. Проверьте связь с NAS.';
@@ -1477,7 +1563,8 @@ function waitForFiles(h,selection,where,ready,failed,current){
     function cancel(restore){
         if(closed)return;
         close();
-        if(restore && current())back(where);
+        if(cancelled)cancelled(restore);
+        else if(restore && current())back(where);
         cancelSelection(h,selection);
     }
     function status(message,timeout){

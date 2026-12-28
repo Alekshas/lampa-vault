@@ -15,7 +15,7 @@ vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'),`
     customServer='http://torrserver.invalid';
     call=endpoint;
     refresh=function(){};
-    expose({seasonGroups,groupRows,summary,continuation,watchTracks,restoreFile,seasonQueue});
+    expose({seasonGroups,groupRows,summary,continuation,watchTracks,restoreFile,prepareArchive,seasonQueue});
 `,true),{window:{},location:{protocol:'http:',host:'vault.invalid'},endpoint,expose:x=>api=x,setTimeout,clearTimeout});
 
 const file=(id,name)=>({id,name,video:true,priority:1,archived:true,online:true,size:1200,url:'',progress:0});
@@ -94,6 +94,32 @@ assert.deepEqual(events.splice(0),[add,{route:'files',hash,selection:'fixture'},
 metadata.files.push({...identity,video:true});
 api.restoreFile(torrent,torrent.files[1],'content');
 assert.deepEqual(events.splice(0).map(e=>e.route),['add','files','discard']);
+
+// Opening the archive picker must never auto-start a download. It can expose
+// many more files than the original TorrServer playback captured.
+{
+    const saved={...source,sourceRev:9,files:[source.files[0]]};
+    const request={route:'add',archive:hash,key,pick:true,sourceRev:9};
+    metadata={hash,key,state:'stoppedDL',pick:true,fileCount:3,fullSize:2500,files:source.files};
+    let completed=0, rejected=0;
+    const open=(t,active=true)=>api.prepareArchive(t,()=>active,(row,token)=>{
+        assert.equal(row.fullSize,2500);assert.equal(token,'fixture');completed++;
+    },()=>rejected++);
+    open(saved);
+    assert.deepEqual(events.splice(0),[request,{route:'files',hash,selection:'fixture'}]);
+    open({...saved,qbtOffline:true});open({...saved,restorable:false});open({...saved,archived:false});
+    assert.deepEqual(events,[]);
+    open(saved,false);
+    assert.deepEqual(events.splice(0).map(e=>e.route),['add','discard']);
+    for(const override of [{key:'ln-tv-21'},{pick:false},{hash:b.hash},{fullSize:0}]){
+        const valid=metadata;
+        metadata={...metadata,...override};
+        open(saved);
+        assert.deepEqual(events.splice(0).map(e=>e.route),['add','files','discard']);
+        metadata=valid;
+    }
+    assert.equal(completed,1);assert.equal(rejected,7);
+}
 
 // Exact file links beat filename inference. Preferences are per episode,
 // never a blanket preference for all files in the latest release.

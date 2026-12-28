@@ -37,6 +37,12 @@ class SavedSourceTest(unittest.TestCase):
         self.assertNotIn('magnet:', json.dumps(review))
         return vault.dispatch('delete', dict(token=review['token'], confirm=True))
 
+    def archived_release(self):
+        self.remove()
+        self.calls.clear()
+        row = vault.dispatch('files', dict(hash=self.h))
+        return dict(archive=self.h, pick=True, key=self.key, sourceRev=row['sourceRev'])
+
     def test_persistent_archive_keeps_legacy_identity_but_never_counts_as_download(self):
         self.remove()
         vault.init_history()
@@ -118,7 +124,8 @@ class SavedSourceTest(unittest.TestCase):
         archived, = vault.dispatch('list', {})['archives']
         self.assertFalse(archived['restorable'] or any(f['online'] for f in archived['tracks']))
         self.assertEqual(archived['history']['0'], self.point)
-        for route, data in [('online', self.request), ('add', self.start)]:
+        release = dict(archive=self.h, pick=True, key=self.key, sourceRev=archived['sourceRev'])
+        for route, data in [('online', self.request), ('add', self.start), ('add', release)]:
             with self.assertRaises(vault.Issue):
                 vault.dispatch(route, data)
 
@@ -178,6 +185,55 @@ class SavedSourceTest(unittest.TestCase):
         vault.dispatch('discard', dict(ticket, confirm=True))
         self.assertEqual(vault.dispatch('files', dict(hash=self.h))['history']['0'], self.point)
         self.assertEqual([d['deleteFiles'] for k, d in self.calls if k == 'delete'], ['true', 'false'])
+
+    def test_release_picker_is_bound_to_the_source_and_does_not_take_over_downloads(self):
+        release = self.archived_release()
+        for change in (dict(sourceRev=True), dict(sourceRev=release['sourceRev']+1), dict(pick=False),
+                       dict(key='ln-tv-124'), dict(restore=self.first), dict(uri=fixture.uri),
+                       dict(blob='ignored'), dict(allFiles=True)):
+            self.assertRaises(vault.Issue, vault.dispatch, 'add', dict(release, **change))
+        self.assertFalse(any(fields for _,fields in self.calls))
+        ticket = vault.dispatch('add', release)
+        self.assertEqual(self.addargs['urls'], 'magnet:?xt=urn:btih:' + self.h)
+        self.assertEqual(self.addargs['stopCondition'], 'MetadataReceived')
+        self.t['infohash_v1'] = self.h
+        self.calls.clear()
+        for duplicate in (release, self.start, dict(uri=fixture.uri, key=self.key, pick=True)):
+            self.assertRaises(vault.Issue, vault.dispatch, 'add', duplicate)
+        self.assertTrue(vault.dispatch('files', ticket)['pick'])
+        with patch.dict(self.t, tags=vault.TAG+','+self.key):
+            self.assertRaises(vault.Issue, vault.dispatch, 'add', release)
+        with patch.dict(self.fs[1], name='changed.mkv'):
+            self.assertRaises(vault.Issue, vault.dispatch, 'choose', dict(ticket, allFiles=True))
+        with patch.object(self, 'properties', dict(private=True), create=True):
+            self.assertRaises(vault.Issue, vault.dispatch, 'choose', dict(ticket, ids=[2]))
+        with closing(sqlite3.connect(vault.DB)) as db,db:
+            db.execute('UPDATE saved_sources SET version=version+1')
+        for choice in (dict(ids=[2]), dict(allFiles=True)):
+            self.assertRaises(vault.Issue, vault.dispatch, 'choose', dict(ticket, **choice))
+        self.assertFalse(any(fields for _,fields in self.calls))
+        vault.dispatch('discard', dict(ticket, confirm=True))
+        self.assertFalse(self.t)
+        self.assertEqual(vault.dispatch('files', dict(hash=self.h))['history']['0'], self.point)
+        self.assertEqual([d['deleteFiles'] for k,d in self.calls if k == 'delete'], ['false'])
+
+    def test_release_size_counts_hidden_files_and_allows_switching_to_a_subset(self):
+        release = self.archived_release()
+        self.fs.append(dict(index=5,priority=1,progress=0,name='readme.txt',size=7))
+        ticket = vault.dispatch('add', release)
+        self.t['infohash_v1'] = self.h
+        row = vault.dispatch('files', ticket)
+        self.assertEqual((row['fullSize'], row['fileCount'], len(row['files'])), (25, 4, 3))
+        self.assertEqual(vault.dispatch('files', dict(hash=self.h))['sourceRev'], release['sourceRev'])
+        with patch.object(vault, 'disk_free', return_value=18):
+            result = vault.dispatch('choose', dict(ticket, allFiles=True))
+            self.assertTrue(result['pick'])
+            self.assertIn('7 Б', result['notice'])
+            self.assertFalse(any(k in ('start','removeTags','filePrio') for k,_ in self.calls))
+            vault.dispatch('choose', dict(ticket, ids=[2]))
+        self.assertEqual([f['priority'] for f in self.fs], [0,1,0,0])
+        self.assertEqual(vault.history(self.h)['0'], self.point)
+        self.assertEqual(self.t['state'], 'downloading')
 
     def test_changed_manifest_during_selection_cannot_start(self):
         self.remove()
@@ -355,6 +411,29 @@ class CaptureTest(unittest.TestCase):
         vault.dispatch('choose',args)
         self.assertEqual([f['priority'] for f in self.fs],[0,1,0])
         self.assertGreater(vault.dispatch('files',dict(hash=self.h))['files'][1]['lastUsed'],0)
+
+    def test_whole_native_release_waits_for_metadata_and_mirrors_all_files(self):
+        vault.dispatch('source', self.pick)
+        before = vault.dispatch('files', dict(hash=self.h))
+        release = dict(archive=self.h, key=self.key, pick=True, sourceRev=before['sourceRev'])
+        with patch.object(vault, 'files', return_value=[]):
+            ticket = vault.dispatch('add', release)
+        self.t.update(infohash_v1=self.h, state='metaDL')
+        self.assertFalse(vault.dispatch('files', ticket)['files'])
+        self.assertRaises(vault.Issue, vault.dispatch, 'choose', dict(ticket, allFiles=True))
+        self.fs[1].update(name='S01E01.mkv', priority=0)
+        self.t.update(state='stoppedDL')
+        row = vault.dispatch('files', ticket)
+        self.assertEqual((row['fileCount'], row['fullSize']), (3,18))
+        self.assertFalse(any(k in ('start','removeTags','filePrio') for k,_ in self.calls))
+        vault.dispatch('choose', dict(ticket, allFiles=True))
+        self.assertEqual([f['priority'] for f in self.fs], [1,1,1])
+        after = archives.find(vault.DB, self.h)
+        self.assertFalse(after['torrserverArchive'])
+        self.assertGreater(after['sourceRev'], before['sourceRev'])
+        self.assertEqual(len(after['videos']), 3)
+        self.assertEqual(after['videos'][1]['lastUsed'], before['files'][0]['lastUsed'])
+        self.assertFalse(vault.history(self.h))
 
     def test_history_cannot_be_reassigned_by_a_different_index(self):
         vault.dispatch('source',self.pick)

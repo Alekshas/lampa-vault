@@ -275,12 +275,12 @@ def snapshot(t):
 selections = {}
 
 
-def begin_selection(t, existing, restore=None):
+def begin_selection(t, existing, restore=None, source_rev=None):
     h = t['hash']
     token = secrets.token_urlsafe(18)
     ready = files(h) if t['state'] in ('stoppedDL','pausedDL') else None
     selections[h] = dict(token=token, identity=task_id(t), expires=time.monotonic()+7200,
-                         restore=restore, digest=composition(ready) if ready else None)
+                         restore=restore, source_rev=source_rev, digest=composition(ready) if ready else None)
     return dict(hash=h, existing=existing, pick=True, selection=token)
 
 
@@ -295,16 +295,15 @@ def add(d):
     blob = None
     args = {}
     restore = d.get('restore')
-    if 'archive' in d or 'restore' in d:
-        check(set(d) == {'archive', 'pick', 'key', 'restore'} and isinstance(restore, dict)
-              and set(restore) == {'id', 'name', 'size'})
-        h = d['archive']
+    source_rev = d.get('sourceRev')
+    if 'archive' in d or 'restore' in d or 'sourceRev' in d:
+        h = d.get('archive')
         check(isinstance(h, str) and HASH.fullmatch(h) and d.get('pick') is True)
-        saved = archives.find(DB, h)
-        check(saved and saved['key'] == d.get('key') and saved['restorable'],
-              'Нет сохранённой публичной раздачи. Найдите другую.')
-        check(archives.same_file(saved, restore.get('name'), restore.get('size'), restore.get('id')),
-              'Выбранного файла нет в сохранённой раздаче.')
+        if 'restore' in d:
+            check(set(d) == {'archive', 'pick', 'key', 'restore'} and isinstance(restore, dict)
+                  and set(restore) == {'id', 'name', 'size'})
+        else:
+            check(set(d) == {'archive', 'pick', 'key', 'sourceRev'} and type(source_rev) is int)
         args['urls'] = 'magnet:?xt=urn:btih:' + h
     elif d.get('blob'):
         blob = base64.b64decode(d['blob'], validate=True)
@@ -315,12 +314,22 @@ def add(d):
     check(isinstance(key,str) and (not key or re.fullmatch('ln-(movie|tv)-[0-9]{1,14}',key)))
     source = archives.find(DB,h)
     check(not source or source['key']==key, 'Раздача относится к другой карточке')
+    if 'archive' in d:
+        check(source and source['restorable'], 'Нет сохранённой публичной раздачи. Найдите другую.')
+        if restore is not None:
+            check(archives.same_file(source, restore['name'], restore['size'], restore['id']),
+                  'Выбранного файла нет в сохранённой раздаче.')
+        else:
+            check(source_rev == source['sourceRev'], CHANGED)
     t = get(h)
     if t:
-        check(not restore, 'Раздача уже добавлена. Откройте список заново.')
+        check('archive' not in d, 'Раздача уже добавлена. Откройте список заново.')
         check(not key or card_key(t)==key, 'Раздача открыта в другой карточке')
         if PICK in flags(t):
             check(not mixed_selection(t), DRAFT_WARNING)
+            entry = selections.get(h)
+            check(not entry or entry['source_rev'] is None or entry['identity'] != task_id(t),
+                  'Эта раздача уже открыта для выбора файлов.')
             return begin_selection(t, True)
         return dict(hash=h, existing=True, pick=False)
     if CAT not in q('categories'):
@@ -336,7 +345,7 @@ def add(d):
         t = get(h)
         if t:
             check(card_key(t)==key and PICK in flags(t) and not mixed_selection(t), CHANGED)
-            ticket = begin_selection(t, False, restore)
+            ticket = begin_selection(t, False, restore, source_rev)
             if d.get('pick') is not True:
                 if selections[h]['digest']:
                     result = choose(t, dict(ticket, allFiles=True))
@@ -558,9 +567,13 @@ def apply_priorities(identity, digest, active, groups, initial):
 def choose(t,d):
     if d.get('allFiles') is not True:
         return apply_choice(t,d)
+    opening = check_selection(t,d)
+    if opening['source_rev'] is not None:
+        # A saved release has an interactive confirmation, even for all files.
+        # Keep its token so Back can discard the empty draft on failure.
+        return apply_choice(t,d)
     # No interactive picker will remain open after a failed automatic start.
     # Release only this request's token; leave PICK visible for safe recovery.
-    check_selection(t,d)
     try:
         return apply_choice(t,d)
     except (Issue, OSError, http.client.HTTPException, sqlite3.Error):
@@ -585,6 +598,10 @@ def apply_choice(t,d):
     else:
         check_proof(t,fs,d)
     saved = check_binding(t,fs)
+    from_archive = initial and opening['source_rev'] is not None
+    if from_archive:
+        check(saved and saved['sourceRev'] == opening['source_rev'] and saved['restorable'], CHANGED)
+        check(public_btih(t), 'Не удалось подтвердить публичную раздачу. Найдите другую.')
     all_ids = {f['index'] for f in fs}
     full = d.get('allFiles') is True
     check(not full or (initial and restore is None))
@@ -644,7 +661,7 @@ def apply_choice(t,d):
     current,final = confirmed_files(identity,digest,wanted)
     check(current['state'] in STOPPED, DRAFT_WARNING)
     result = start_selected(current,digest,wanted)
-    if not full:
+    if not full or from_archive:
         mirror_source(current,final,archives.find(DB,h))
     return result
 
@@ -1567,6 +1584,7 @@ def dispatch(route, d):
         manifest = files(h)
         if data['pick']:
             data['fileCount'] = len(manifest)
+            data['fullSize'] = sum(f['size'] for f in manifest)
             if manifest and d.get('selection'):
                 entry = check_selection(t,d)
                 digest = composition(manifest)
