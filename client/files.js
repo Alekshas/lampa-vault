@@ -1540,6 +1540,8 @@ function details(h,where,key,more,explicit,resumeId,restart,selection,allFiles) 
     call('files',{hash:h},present,fail);
     function present(t){
         if(!current())return cancelSelection(h,selection);
+        if(more && key && (groupKey(t)!==key || t.hash!==h || t.archived || t.qbtOffline || problem(t)))
+            return fail('Раздача изменилась. Откройте список заново.');
         if(selection && !t.pick){back(where);refresh();return;}
         if(t.pick && !selection){back(where);note('Откройте выбор заново из торрентов');return;}
         if(selection && allFiles){

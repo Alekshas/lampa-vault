@@ -83,3 +83,72 @@ for(const opts of [{cloud:true},{preview:true},{local:false}]){
     assert.deepEqual(disabled.calls,[]);
 }
 console.log('PASS selected torrent source before ViMu, web transitions, unnumbered files and profile isolation');
+
+// The native results may render before the first Vault list arrives.
+{
+    const key='ln-tv-70', magnet='magnet:?xt=urn:btih:'+hash;
+    let active={component:'torrents',movie:tv}, api, writes=0;
+    const hints=new Set(), calls=[], Lampa={Activity:{active:()=>active},
+        Controller:{enabled:()=>({name:'content'}),toggle(){}}};
+    function jq(q){
+        if(q==='.ln-torrent-hint')return {each(fn){hints.forEach(node=>fn.call(node));}};
+        if(!q.startsWith('<span'))return {each(){}};
+        let value='', badge;
+        const node={get textContent(){return value},set textContent(v){writes++;value=v;}};
+        return {0:node,length:1,appendTo(parent){badge=parent;badge.hint=this;hints.add(node);return this;},
+            remove(){delete badge.hint;hints.delete(node);}};
+    }
+    vm.runInNewContext(instrument(source,
+        'L=window.Lampa;jq=window.jQuery;openFiles=open;details=more;expose({torrentActions,updateLibrary,torrentHash});',true),
+        {window:{Lampa,jQuery:jq},location:{protocol:'http:',host:'test'},expose:a=>api=a,
+            open:(...args)=>calls.push(args),more:(...args)=>calls.push(args)});
+    const badge={length:1,hasClass(){return !!this.label},addClass(){return this},append(label){this.label=label},
+        find(){return this.hint || {length:0}}};
+    function render(element={MagnetUri:magnet}){
+        api.torrentActions({type:'render',element,item:{find:()=>badge}});
+        return badge.hint?.[0].textContent || '';
+    }
+    function menu(){
+        const menu=[{title:'Оригинал'}];
+        api.torrentActions({type:'onlong',element:{MagnetUri:magnet},menu});
+        return menu;
+    }
+    const track={id:1,name:'S01E01.mkv',ready:true};
+    const live={hash,key,total:1,ready:1,tracks:[track],extras:[{id:2,name:'S01E02.mkv'}]};
+    const saved={hash,key,archived:true,torrserverArchive:true,tracks:[{...track,ready:false,lastUsed:10}]};
+    const list=(items=[],archives=[])=>api.updateLibrary({items,archives,free:1000});
+    assert.equal(render(),'');
+    list([live]);
+    assert.equal(badge.hint[0].textContent,' · Скачано 1 из 2');
+    list([live]);render();
+    assert.equal(writes,1);
+    assert.equal(hints.size,1);
+    assert.equal(api.torrentHash('magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'),'00443214c74254b635cf84653a56d7c675be77df');
+    assert.equal(render({MagnetUri:encodeURIComponent(magnet.toUpperCase().replace('XT=','xt='))}),' · Скачано 1 из 2');
+    assert.equal(render({MagnetUri:'magnet:?xt=urn:btmh:1220&xt=urn%3Abtih%3A'+hash}),' · Скачано 1 из 2');
+    for(const uri of [magnet+'&xt=urn:btih:'+hash,magnet+'0',magnet+'&%78t=urn:btih:x',
+        'magnet:?dn=?xt=urn:btih:'+hash,'magnet:?xt=%zz','https://example.test/download.torrent']){
+        assert.equal(render({hash,MagnetUri:uri}),'');
+    }
+    const rows=menu();
+    assert.deepEqual(rows.map(x=>x.title),['Файлы','Докачать серии','Оригинал']);
+    rows[0].onSelect();rows[1].onSelect();
+    assert.deepEqual(calls,[[key,'content',true],[hash,'content',key,true]]);
+    active={component:'torrents',movie};
+    rows[1].onSelect();
+    assert.equal(calls.length,2);
+    assert.equal(render(),'');
+    assert.equal(menu()[0].title,'Скачать на NAS');
+    active={component:'full',movie:tv};assert.equal(render(),'');
+    active={component:'torrents',movie:tv};
+    list([{...live,failure:'binding'}]);assert.equal(render(),'');
+    list([{...live,pick:true}]);assert.equal(render(),'');
+    list([{...live,ready:0,extras:[]}]);assert.equal(render(),' · В Vault');
+    assert.deepEqual(menu().map(x=>x.title),['Файлы','Оригинал']);
+    list([], [saved]);assert.equal(render(),' · Раздача сохранена');
+    list([], [{...saved,history:{8:{rev:1,time:40}}}]);assert.equal(render(),' · Раздача сохранена');
+    list([], [{...saved,history:{1:{rev:1,time:40}}}]);assert.equal(render(),' · Вы смотрели');
+    assert.deepEqual(menu().map(x=>x.title),['Файлы','Скачать на NAS','Выбрать серии','Оригинал']);
+    list();assert.equal(badge.hint[0].textContent,'');
+    console.log('PASS exact torrent and card match, live/archive hints, native menu and scoped selection');
+}

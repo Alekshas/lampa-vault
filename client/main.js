@@ -107,23 +107,7 @@ function setup(){
     });
     if(L.Menu && L.Menu.addButton) L.Menu.addButton(icon,vaultTitle,menu);
     else jq('.menu .menu__list').eq(0).append(jq('<li class="menu__item selector"><div class="menu__ico">'+icon+'</div><div class="menu__text">'+vaultTitle+'</div></li>').on('hover:enter',menu));
-    if(!preview)L.Listener.follow('torrent',function(e){
-        if(e.type==='render' && e.element && e.item && e.item.find){
-            var badge=e.item.find('.torrent-item__tracker');
-            if(badge.length && !badge.hasClass('ln-link'))badge.addClass('ln-link').append(' · '+torrentLink(e.element).label);
-            return;
-        }
-        if(e.type!=='onlong' || !e.menu || !e.element) return;
-        var where=L.Controller.enabled().name, m=(L.Activity.active() || {}).movie;
-        var topic=torrentLink(e.element).topic;
-        if(topic)e.menu.unshift({title:'Проверить ссылку',subtitle:'Через Lampac, без добавления в загрузки',onSelect:function(){
-            back(where);
-            note('Проверяю ссылку NNM-Club…');
-            call('nnm-check',{topic:topic},function(v){note('Lampac получил '+v.kind+'. Загрузка не запускалась.');});
-        }});
-        e.menu.unshift(downloadRow(e.element,m,where,'Все файлы этой раздачи · '+torrentLink(e.element).label),
-            {title:movieKey(m).indexOf('ln-movie-')===0?'Выбрать файлы':'Выбрать серии',subtitle:'Получить список и отметить нужные файлы',onSelect:function(){add(e.element,m,true,where);}});
-    });
+    if(!preview)L.Listener.follow('torrent',torrentActions);
     L.Listener.follow('full',function(e){
         if(e.type!=='complite' || !e.data || !e.data.movie) return;
         var key=movieKey(e.data.movie), root=e.body ? jq(e.body) : e.object && e.object.activity && typeof e.object.activity.render==='function' ? jq(e.object.activity.render()) : jq('body');

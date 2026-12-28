@@ -18,6 +18,99 @@ function torrentLink(el){
     var topic=nnm && /\/nnmclub\/parsemagnet\/?\?(?:[^#]*&)?id=([1-9][0-9]{0,11})(?=&|#|(?![\s\S]))/i.exec(web);
     return {uri:uri,url:web,topic:topic?topic[1]:'',label:uri?'magnet':topic?'Lampac':web?'.torrent':'нет ссылки'};
 }
+// Match the single BTIH accepted by the server, including hybrid and Base32
+// magnets. A title, tracker URL or Lampa's own element.hash is not a BTIH.
+function torrentHash(uri){
+    if(!uri || uri.length>32768 || !/^magnet:\?/i.test(uri))return '';
+    var fields=uri.slice(8).split('#',1)[0].split('&'), id;
+    if(fields.length>256)return '';
+    try{
+        for(var i=0;i<fields.length;i++){
+            var pair=fields[i], eq=pair.indexOf('=');
+            if(eq<0 || decodeURIComponent(pair.slice(0,eq))!=='xt')continue;
+            var xt=decodeURIComponent(pair.slice(eq+1));
+            if(!/^urn:btih:/i.test(xt))continue;
+            if(id!==undefined)return '';
+            id=xt.slice(9).toLowerCase();
+        }
+    }catch(e){return '';}
+    if(/^[0-9a-f]{40}$/.test(id))return id;
+    if(!/^[a-z2-7]{32}$/.test(id))return '';
+    var hex='', bits=0, buf=0;
+    for(var j=0;j<id.length;j++){
+        buf=(buf<<5) | 'abcdefghijklmnopqrstuvwxyz234567'.indexOf(id[j]);
+        bits+=5;
+        while(bits>=4){bits-=4;hex+=((buf>>bits)&15).toString(16);}
+    }
+    return hex;
+}
+function torrentMatch(key,hash){
+    if(!key || !hash)return;
+    return fileMatches(key).find(function(t){
+        return t.hash===hash && t.key===key && !t.pick && t.failure!=='binding' && t.failure!=='offline';
+    });
+}
+function torrentHint(t){
+    if(!t)return '';
+    if(!t.archived && t.ready>0){
+        var total=t.total+(t.extras||[]).length;
+        if(total>1)return 'Скачано '+t.ready+' из '+total;
+        return t.moreVideos?'Скачано '+t.ready:'Скачано';
+    }
+    // Saving a source on launch does not prove that the player reported a position.
+    if(t.watch && t.watch.rev>0)return 'Вы смотрели';
+    return t.archived?'Раздача сохранена':'В Vault';
+}
+function paintTorrentHint(){
+    var text=torrentHint(torrentMatch(this.lvKey,this.lvHash));
+    if(text)text=' · '+text;
+    if(this.textContent!==text)this.textContent=text;
+}
+function refreshTorrentHints(){
+    // Keep only card/release identities on the current rows, never a global
+    // list of DOM nodes, magnets or per-result requests.
+    if(!preview)jq('.ln-torrent-hint').each(paintTorrentHint);
+}
+function torrentActions(e){
+    if(!e.element || (e.type!=='render' && e.type!=='onlong'))return;
+    var active=L.Activity.active()||{}, m=active.movie, link=torrentLink(e.element);
+    var key=active.component==='torrents' && vaultKnown(m)?movieKey(m):'';
+    var hash=key && torrentHash(link.uri);
+    if(e.type==='render'){
+        if(!e.item || !e.item.find)return;
+        var badge=e.item.find('.torrent-item__tracker');
+        if(!badge.length)return;
+        if(!badge.hasClass('ln-link'))badge.addClass('ln-link').append(' · '+link.label);
+        if(!badge.find)return;
+        var hint=badge.find('.ln-torrent-hint');
+        if(!hash){if(hint.length)hint.remove();return;}
+        if(!hint.length)hint=jq('<span class="ln-torrent-hint"></span>').appendTo(badge);
+        hint[0].lvKey=key;hint[0].lvHash=hash;
+        paintTorrentHint.call(hint[0]);
+        return;
+    }
+    if(!e.menu)return;
+    var where=L.Controller.enabled().name, topic=link.topic, task=torrentMatch(key,hash);
+    var film=movieKey(m).indexOf('ln-movie-')===0;
+    if(topic)e.menu.unshift({title:'Проверить ссылку',subtitle:'Через Lampac, без добавления в загрузки',onSelect:function(){
+        back(where);
+        note('Проверяю ссылку NNM-Club…');
+        call('nnm-check',{topic:topic},function(v){note('Lampac получил '+v.kind+'. Загрузка не запускалась.');});
+    }});
+    if(!task || task.archived){
+        e.menu.unshift(downloadRow(e.element,m,where,'Все файлы этой раздачи · '+link.label),
+            {title:film?'Выбрать файлы':'Выбрать серии',subtitle:'Получить список и отметить нужные файлы',onSelect:function(){add(e.element,m,true,where);}});
+    }else if(!problem(task) && (task.moreVideos || task.extras && task.extras.length)){
+        e.menu.unshift({title:film?'Докачать файлы':'Докачать серии',subtitle:'Уже выбранные файлы сохранятся',onSelect:function(){
+            if(active!==L.Activity.active())return;
+            back(where);details(hash,where,key,true);
+        }});
+    }
+    if(task)e.menu.unshift({title:'Файлы',subtitle:torrentHint(task),onSelect:function(){
+        if(active!==L.Activity.active())return;
+        back(where);openFiles(key,where,true);
+    }});
+}
 function add(el,m,pick,where) {
     back(where);
     if(pending){note('Подождите завершения запроса');return;}

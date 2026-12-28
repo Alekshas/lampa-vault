@@ -1011,6 +1011,7 @@ function updateLibrary(res){
     updateCalendars();
     vaultGridRefresh();
     refreshFeed(previous,groups);
+    refreshTorrentHints();
     jq('.ln-badge').each(function(){
         var node=jq(this);
         paint(node,node.attr('data-ln-row')==='continue'?fileMatches(node.attr('data-ln')):matches(node.attr('data-ln')));
