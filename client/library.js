@@ -525,12 +525,13 @@ function homeData(finish,watching){
         if(sent)return;
         var items=[];
         var latest=watching?vaultEntries().filter(function(e){return e.watching && (e.rows.length || e.archives.length);}).map(function(e){
-            return {key:e.key,rows:e.rows.concat(e.archives)};
+            return {key:e.key,rows:e.rows.concat(e.archives),premiere:e.quick && e.quick.premiere?e.quick:null};
         }):homeTransfers();
         if(!watching)shownDownloads=transferKeys(latest);
         latest.forEach(function(group){
             if(group.key.indexOf('ln-')!==0)return;
-            var point=watching && continuation(group.rows);
+            var point=watching && (group.premiere || continuation(group.rows));
+            if(point && point.action)return;
             if(!watching || point)items.push({key:group.key,rows:group.rows,rev:point && point.rev});
         });
         if(watching)items.sort(function(a,b){return b.rev-a.rev;});
@@ -810,9 +811,9 @@ function displayPosition(label){
     return String(label||'').replace(/^С(\d+) · Серия /,'Сезон $1 · Серия ');
 }
 function cardActions(key,rows){
-    if(!rows.length)return {};
-    var state={disk:'Файлы'}, t=rows[0];
-    var resume=continuation(rows,true);
+    var resume=vaultContinuation(key,rows,true);
+    if(!rows.length && !resume)return {};
+    var state=rows.length?{disk:'Файлы'}:{}, t=rows[0];
     if(resume && resume.action){
         state.next=resume;
         state.title=resume.action==='date'?'Следующая серия':resume.action==='download'?'Скачать серию '+resume.number:'Найти серию '+resume.number;
@@ -909,7 +910,7 @@ function updateButton(node){
             '<div class="ln-copy"><b></b><small></small></div></div>'),
             function(){launch(false);},function(){launch(true);}).prependTo(bar);
         var hint=state.hint||'', label=state.title+(hint?' · '+hint:'');
-        var place=typeof rows[0].zidoo==='boolean'?destination(rows[0]):'';
+        var place=rows.length && typeof rows[0].zidoo==='boolean'?destination(rows[0]):'';
         if(place && !state.waiting && !state.next && !(state.resume && state.resume.online))label+=' · '+place;
         if(btn.attr('aria-label')!==label){
             btn.attr('aria-label',label).toggleClass('ln-loading',!!state.waiting)

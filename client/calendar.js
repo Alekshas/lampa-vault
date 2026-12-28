@@ -2,8 +2,9 @@
 // media files, qBittorrent selections, progress records or player URLs.
 var calendars=Object.create(null), seasonHints=Object.create(null), notices=Object.create(null);
 var calendarQueue=[], fetching=0, calendarView=null, calendarDay='';
-function dateKey(){
-    var now=new Date();
+var premiereBatch=[], premiereUntil=0;
+function dateKey(stamp){
+    var now=stamp?new Date(stamp):new Date();
     return now.getFullYear()+'-'+('0'+(now.getMonth()+1)).slice(-2)+'-'+('0'+now.getDate()).slice(-2);
 }
 function airDate(value){
@@ -81,7 +82,9 @@ function seasonData(data,n){
         count=Math.max(i,count);
     });
     // A season split by Lampa has different numbering from the original catalogue.
-    if(count)return {dates:dates,stills:stills,count:count,split:split>1?split:0};
+    // The highest number in a partial response is not a season finale.
+    if(count)return {dates:dates,stills:stills,count:count,split:split>1?split:0,
+        complete:Object.keys(dates).length===count || (split<=1 && data.episode_count===count)};
 }
 function seasonPlan(key,n){
     var slot=calendars[key+':'+n], data=slot && slot.data;
@@ -92,7 +95,7 @@ function seasonPlan(key,n){
     var last=hint.last, next=hint.next, today=calendarDay || dateKey(), dates=data?data.dates:{};
     var count=Math.max(data?data.count:0,episodeNumber(hint.count),last?last.number:0,next?next.number:0);
     if(!episodeNumber(count))return;
-    var plan={count:count,entries:[]};
+    var plan={count:count,entries:[],finalKnown:hint.count===count || !!(data && data.complete && data.count===count)};
     for(var i=1;i<=count;i++){
         var date=next && i===next.number && next.date || last && i===last.number && last.date || dates[i] || '';
         var confirmed=last && i<=last.number;
@@ -112,6 +115,9 @@ function pumpCalendar(){
         done=true;clearTimeout(timer);fetching--;
         if(calendars[job.slot]===job){
             job.until=Date.now()+(data?6*3600000:15*60000);
+            // Missing future seasons are common. Explicit opens may retry
+            // earlier than background discovery after a failed lookup.
+            if(job.premiere)job.backgroundUntil=Date.now()+6*3600000;
             if(data){job.data=data;calendarChanged(key);}
         }
         pumpCalendar();
@@ -134,13 +140,63 @@ function pumpCalendar(){
         });
     }catch(e){retry();}
 }
-function requestCalendar(key,n,priority){
-    if(!L.Api || !L.Api.seasons || !/^ln-tv-\d+$/.test(key) || !episodeNumber(n))return;
-    var slot=key+':'+n, old=calendars[slot];
-    if(old && (!old.until || Date.now()<old.until))return;
-    var job=calendars[slot]={key:key,n:n,slot:slot,data:old && old.data};
+function requestCalendar(key,n,priority,premiere){
+    if(!L || !L.Api || !L.Api.seasons || !/^ln-tv-\d+$/.test(key) || !episodeNumber(n))return;
+    var slot=key+':'+n, old=calendars[slot], now=Date.now();
+    if(old && !old.until){
+        var index=priority?calendarQueue.indexOf(old):-1;
+        if(index>0)calendarQueue.unshift(calendarQueue.splice(index,1)[0]);
+        return;
+    }
+    if(old && (now<old.until || (premiere && !priority && now<old.backgroundUntil)))return;
+    // At most a pair of seasons per completed show. Later batches can
+    // check other titles while earlier results are still cached.
+    if(premiere && !priority){
+        if(now>=premiereUntil){premiereBatch=[];premiereUntil=now+3600000;}
+        if(premiereBatch.indexOf(key)<0){
+            if(premiereBatch.length>=12)return;
+            premiereBatch.push(key);
+        }
+    }
+    var job=calendars[slot]={key:key,n:n,slot:slot,data:old && old.data,premiere:!!premiere};
     if(priority)calendarQueue.unshift(job);else calendarQueue.push(job);
     pumpCalendar();
+}
+function nextSeasonPoint(rows,season,number,key){
+    key=key || (rows[0] && rows[0].key);
+    if(preview || !/^ln-tv-\d+$/.test(key) || !episodeNumber(season) || season>=999 || !episodeNumber(number))return;
+    var next=season+1, active=L && L.Activity && L.Activity.active && L.Activity.active();
+    var priority=!!(active && movieKey(active.movie || active.card)===key);
+    function planFor(n,known){
+        var plan=seasonPlan(key,n), cached=calendars[key+':'+n];
+        if(cached || !plan || !known(plan)){
+            requestCalendar(key,n,priority,true);
+            plan=seasonPlan(key,n);
+        }
+        return plan;
+    }
+    // Some releases use absolute numbers, have no season, or contain
+    // uncatalogued files. A boundary must not silently skip over them.
+    if(rows.some(function(t){
+        if(t.pick || (!t.tracks && !t.files))return true;
+        return watchTracks(t).some(function(f){
+            var slot=episodeSlot(t,f);
+            if(slot.season<0 || (slot.season===season && slot.episode>number))return true;
+            if(slot.season>season && started(saved(t,f)))return true;
+            return slot.season===season && slot.episode===number && started(saved(t,f)) && identify(t,f).season===undefined;
+        });
+    }))return;
+    var current=planFor(season,function(plan){return plan.finalKnown;});
+    if(!current || !current.finalKnown || current.count!==number || current.entries[number-1].date>dateKey())return;
+    var following=planFor(next,function(plan){return plan.entries[0].aired || plan.entries[0].date;});
+    if(!following || !following.entries[0].aired)return;
+    var point=rows.length?findSeasonTarget(rows,next,1):{action:'search'};
+    if(!point || point.action==='date')return;
+    point.season=next;
+    point.number=1;
+    point.premiere=true;
+    point.airDate=following.entries[0].date;
+    return point;
 }
 function noticeFor(key){
     if(!feedCount(key))return;
@@ -155,6 +211,10 @@ function noticeFor(key){
 }
 function calendarChanged(key){
     if(!fileMatches(key).length){
+        // A completed online episode can return to Watching even when no
+        // torrent has ever been saved for the title.
+        jq('.ln-actions').each(function(){if(jq(this).attr('data-ln')===key)updateButton(this);});
+        if(typeof vaultGridRefresh==='function')vaultGridRefresh();
         if(calendarView && calendarView.key===key)calendarView.paint();
         return;
     }
@@ -173,7 +233,9 @@ function updateCalendars(){
     var day=dateKey(), midnight=day!==calendarDay;
     calendarDay=day;
     Object.keys(calendars).forEach(function(slot){
-        if(!fileMatches(calendars[slot].key).length && (!calendarView || calendarView.key!==calendars[slot].key))delete calendars[slot];
+        var job=calendars[slot];
+        if(calendarView && calendarView.key===job.key)return;
+        if(job.premiere?job.backgroundUntil && Date.now()>=job.backgroundUntil:!fileMatches(job.key).length)delete calendars[slot];
     });
     Object.keys(seasonHints).forEach(function(k){if(!fileMatches(k).length)delete seasonHints[k];});
     var old=notices;

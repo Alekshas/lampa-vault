@@ -89,25 +89,42 @@ function groupRows(group,col){
     });
     return lines;
 }
-// Compare candidates for the same episode only. Arrival order and the
-// download date do not tell us which translation the viewer last chose.
-function preferredSource(a,v){
+// A manual check mark without a time is not a choice of audio track.
+function rememberRelease(seasons,n,t,f){
+    if(n<=0)return;
+    var p=saved(t,f), previous=seasons[n];
+    if(p.time>0 && (!previous || p.rev>previous.rev))seasons[n]={hash:t.hash,rev:p.rev};
+}
+// Stay on a ready local file. Preserve an episode's own point before applying
+// the season preference: encodes can have different cuts or opening credits.
+function preferredSource(a,v,preferred){
     if(!a)return v;
     var local=!!(a.f.url || a.f.ready), other=!!(v.f.url || v.f.ready);
     if(local!==other)return other?v:a;
     if(!local && !!a.f.online!==!!v.f.online)return v.f.online?v:a;
+    var ap=saved(a.t,a.f), vp=saved(v.t,v.f);
     var recent=(v.f.lastUsed||0)-(a.f.lastUsed||0);
+    if(recent && a.f.lastUsed && v.f.lastUsed)return recent>0?v:a;
+    if(!recent && savedSource(a.t,a.f)!==savedSource(v.t,v.f))return savedSource(v.t,v.f)?a:v;
+    if((started(ap) && !finished(ap) || started(vp) && !finished(vp)) && ap.rev!==vp.rev)return vp.rev>ap.rev?v:a;
+    if(preferred && a.t.hash!==v.t.hash){
+        if(preferred.hash===v.t.hash)return v;
+        if(preferred.hash===a.t.hash)return a;
+    }
     if(recent)return recent>0?v:a;
-    if(savedSource(a.t,a.f)!==savedSource(v.t,v.f))return savedSource(v.t,v.f)?a:v;
     var rev=saved(v.t,v.f).rev-saved(a.t,a.f).rev;
     if(rev)return rev>0?v:a;
     return v.f.progress>a.f.progress?v:a;
 }
 function updateVariants(g){
     g.ready=0;
+    var seasons={};
+    g.items.forEach(function(item){
+        item.variants.forEach(function(v){rememberRelease(seasons,g.number,v.t,v.f);});
+    });
     g.items.forEach(function(item){
         if(!item.variants.length)return;
-        item.best=item.variants.reduce(preferredSource);
+        item.best=item.variants.reduce(function(a,v){return preferredSource(a,v,seasons[g.number]);});
         if(item.best.f.url)g.ready++;
     });
 }
@@ -117,6 +134,10 @@ function seasonQueue(g,choice,title){
     g.items.some(function(it){
         if(!it.best)return;
         var v=it.variants.indexOf(choice)>=0?choice:it.best;
+        if(g.number>0 && selected && !started(saved(v.t,v.f))){
+            var same=it.variants.find(function(alt){return alt.t.hash===choice.t.hash && alt.f.url;});
+            if(same)v=same;
+        }
         if(g.number<0 && v!==choice){
             if(!otherSeries || !selected || v.t!==choice.t || finished(saved(v.t,v.f)))return;
             // Stop at a download. Streaming the next file requires confirmation.
@@ -261,7 +282,7 @@ function summary(t,forCard){
     return out;
 }
 // Suggest only one exact match. An incomplete manifest cannot prove an episode is missing.
-function nextSuggestion(rows,season,number){
+function nextSuggestion(rows,season,number,preferred,confirmed){
     if(preview || season<1)return;
     var choices=[], unknown=false;
     rows.forEach(function(t){
@@ -277,12 +298,15 @@ function nextSuggestion(rows,season,number){
             }
         });
     });
-    if(unknown || choices.length>1)return;
-    if(choices.length)return choices[0];
+    if(unknown)return;
     var plan=seasonPlan(rows[0].key,season), episode=plan && plan.entries[number-1];
-    if(!episode)return;
-    if(episode.aired)return {action:'search',season:season,number:number};
-    if(episode.date)return {action:'date',season:season,number:number,date:episode.date};
+    if(episode && !episode.aired && episode.date)return {action:'date',season:season,number:number,date:episode.date};
+    if(choices.length>1 && preferred){
+        var exact=choices.filter(function(c){return c.hash===preferred.hash;});
+        if(exact.length===1)return exact[0];
+    }
+    if(choices.length)return choices.length===1?choices[0]:undefined;
+    if(confirmed || episode && episode.aired)return {action:'search',season:season,number:number};
 }
 // Unknown files have no cross-release identity. Follow the grid order in this torrent only.
 function otherPoint(latest,others){
@@ -307,8 +331,11 @@ function fileCaption(f,compact){
     return (stem.replace(/^(\d+)\s+[-–]\s+/,'$1 — ') || name).slice(0,22);
 }
 // Numbered episodes can continue across releases.
-function seriesPoint(rows,suggest){
-    var episodes=Object.create(null), others=[], latest, partial;
+function findSeasonTarget(rows,season,number){
+    return seriesPoint(rows,true,{season:season,number:number});
+}
+function seriesPoint(rows,suggest,premiere){
+    var episodes=Object.create(null), others=[], latest, partial, preferred={};
     function consider(v){
         if(!started(v.p))return;
         if(!latest || v.p.rev>latest.p.rev)latest=v;
@@ -319,33 +346,44 @@ function seriesPoint(rows,suggest){
         watchTracks(t).forEach(function(f){
             var p=saved(t,f), slot=episodeSlot(t,f), v={t:t,f:f,p:p,slot:slot};
             if(slot.season<0){others.push(v);consider(v);return;}
-            var id=slot.season+':'+slot.episode, entry=episodes[id] || (episodes[id]={});
+            rememberRelease(preferred,slot.season,t,f);
+            var id=slot.season+':'+slot.episode, entry=episodes[id] || (episodes[id]={variants:[]});
             // A rewatch or a reset supersedes older progress on another release.
             if(p.rev && (!entry.point || p.rev>entry.point.p.rev))entry.point=v;
-            if(f.ready)entry.file=preferredSource(entry.file,v);
-            if(f.online)entry.stream=preferredSource(entry.stream,v);
+            entry.variants.push(v);
         });
     });
     Object.keys(episodes).forEach(function(id){
         var point=episodes[id].point;
         if(point)consider(point);
     });
-    if(!latest)return;
-    var target=partial, slot=latest.slot;
+    if(!latest && !premiere)return;
+    var target=premiere?null:partial, slot=premiere || latest.slot;
     if(slot.season<0)target=otherPoint(latest,others);
-    else if(finished(latest.p)){
+    else if(premiere || finished(latest.p)){
         // Bulk marking may put the newest revision on an earlier episode.
-        var n=slot.episode, next;
-        do{next=episodes[slot.season+':'+(++n)];}while(next && next.point && finished(next.point.p));
-        if(next && next.point){
+        var n=premiere?slot.number:slot.episode+1, next=episodes[slot.season+':'+n];
+        while(next && next.point && finished(next.point.p)){
+            if(premiere)return;
+            next=episodes[slot.season+':'+(++n)];
+        }
+        if(next && next.point && started(next.point.p)){
+            if(premiere)return;
             // Play the actual file with the latest position, never another cut at an unrelated time.
             if(next.point.f.ready || canStream(next.point.f))target=next.point;
-        }else if(next)target=next.file || partial || (next.stream && canStream(next.stream.f) && next.stream);
-        else if(!target && suggest)return nextSuggestion(rows,slot.season,n);
+        }else if(next){
+            var best=next.point || next.variants.reduce(function(a,v){return preferredSource(a,v,preferred[slot.season]);},null);
+            if(best.f.ready || canStream(best.f) && (!partial || next.point || premiere))target=best;
+        }else if(!target){
+            var suggestion=suggest && nextSuggestion(rows,slot.season,n,preferred[slot.season],!!premiere);
+            if(suggestion || premiere)return suggestion;
+            var following=nextSeasonPoint(rows,slot.season,n-1);
+            if(suggest || following && !following.action)return following;
+        }
     }
     if(!target)return;
     var label=target.slot.season<0?fileCaption(target.f):caption(target.t,target.f);
-    var result={hash:target.t.hash,id:target.f.id,rev:latest.p.rev,poster:posterPosition(target.t,target.f,target.p),
+    var result={hash:target.t.hash,id:target.f.id,rev:latest?latest.p.rev:0,poster:posterPosition(target.t,target.f,target.p),
         label:[label,target.p.time?clock(target.p.time):''].filter(Boolean).join(' · ')};
     if(target.slot.season<0){
         result.file=label.replace(/^(\d+) — .+$/,'$1');

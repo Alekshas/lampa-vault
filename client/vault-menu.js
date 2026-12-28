@@ -141,6 +141,11 @@ function vaultLong(node,d,context){
     }
     if(point && point.action==='search')rows.push({title:'Найти серию',icon:vaultIcons.search,
         subtitle:'С'+point.season+' · Серия '+point.number,run:function(){findRelease(key,{movie:d},restore);}});
+    else if(point && point.action==='download')rows.push({title:'Докачать серию',icon:vaultIcons.download,
+        subtitle:'С'+point.season+' · Серия '+point.number,run:function(){
+            // The picker rechecks both the episode and the file identity.
+            openSeasons(key,context.where,null,null,false,null,false,point);
+        }});
     else if(point)rows.push({title:'Продолжить',icon:point.online?vaultIcons.stream:vaultIcons.play,subtitle:point.label,
         run:function(){
             var resume=context.watching?{hash:point.hash,id:point.id,quick:true,current:context.selected}:point;

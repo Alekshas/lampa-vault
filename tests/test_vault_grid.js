@@ -73,7 +73,9 @@ function posterActions(quick){
         vaultEntries=function(){return [{key:'ln-tv-9',watching:true,autoWatching:true,quick:quick}];};
         fileMatches=function(){return [{}];};
         vaultDrawer=function(o){capture(o.rows);};
-        openSeasons=function(key,where,resume){record([key,where,resume.id,resume.quick]);};
+        openSeasons=function(key,where,resume,remembered,startTasks,picker,restart,suggestion){
+            record(suggestion || [key,where,resume.id,resume.quick]);
+        };
         findRelease=function(key){record(key);};
         vaultLong({}, {id:9,lnGroup:'ln-tv-9',name:'Series'}, {watching:true,where:'content'});
     `,true),{window:{},location:{},quick,capture:r=>rows=r,record:v=>calls.push(v)});
@@ -89,6 +91,12 @@ const release=posterActions({action:'search',season:2,number:6});
 assert.equal(release.rows[0].title,'Найти серию');
 release.rows[0].run();
 assert.deepEqual(release.calls,['ln-tv-9']);
+const offered={action:'download',season:2,number:6,hash:'abc',id:10,name:'S02E06.mkv'};
+const pick=posterActions(offered);
+assert.equal(pick.rows[0].title,'Докачать серию');
+assert.equal(pick.rows[0].subtitle,'С2 · Серия 6');
+pick.rows[0].run();
+assert.deepEqual(pick.calls,[offered]);
 console.log('Hold opens actions before local playback or episode search');
 
 let home;
@@ -153,7 +161,14 @@ assert.equal(vaultLabel(missing,0).mark,'search');
 assert.equal(missing.caption,'С3 · Найти серию 12');
 assert.ok(!profile.entry(show,[],[seen],{next:{number:12,date:'2099-03-01'}}).watching);
 assert.ok(!profile.entry(show,[],[seen],{}).watching);
-assert.ok(!profile.entry(show,[],[{...seen,extras:[{id:1,name:'S03E12.mkv'}]}],released).quick);
+const more={...seen,extras:[{id:1,name:'S03E12.mkv'}]};
+const choice=profile.entry(show,[],[more],released);
+assert.ok(choice.watching);
+assert.equal(choice.quick.action,'download');
+assert.equal(choice.quick.id,1);
+assert.equal(vaultLabel(choice,0).mark,'download');
+assert.equal(choice.caption,'С3 · Докачать серию 12');
+assert.ok(!profile.entry(show,[],[more],{next:{number:12,date:'2099-03-01'}}).watching);
 assert.ok(!profile.entry(show,[],[{...seen,history:{}}],released).watching);
 assert.equal(profile.entry(show,[],[{...seen,tracks:seen.tracks.concat({id:1,name:'S03E12.mkv',ready:true})}],released).quick.id,1);
 assert.equal(profile.entry({thrown:[7]},[road]).watching,false);
@@ -164,6 +179,97 @@ assert.equal(profile.fileCaption({name:'Диск/След.3589.mkv'}),'Файл 
 assert.equal(profile.fileCaption({name:'2026.mp4'}),'2026');
 assert.equal(profile.fileCaption({name:'TV.1080.mkv'}),'TV.1080');
 console.log('Continue, explicit marks, finished movies, history and file numbers OK');
+
+// The next season is only a recommendation. No click, playback or
+// download should result from receiving catalogue data on its own.
+let seasons;
+vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
+    customServer='http://torrserver.invalid';
+    var key='ln-tv-7', fav, timeline;
+    L={Favorite:{full:function(){return fav;}},Storage:{get:function(k){return k==='file_view'?timeline:{};}}};
+    capture(function(rows,plans,view,marks,markedAt){
+        fav=Object.assign({card:[{id:7,name:'Series',media_type:'tv'}]},marks);
+        timeline=view||[];
+        vaultDates['mark:7:tv']=markedAt;
+        seasonHints[key]=plans;
+        cache=rows.filter(function(r){return !r.archived;});
+        archiveRows=rows.filter(function(r){return r.archived;});
+        byArchive[key]=archiveRows;
+        return vaultEntries()[0];
+    });
+`,true),{window:{},location:{},capture:v=>seasons=v});
+const finale={...seen,hash:'final',lastWatched:10};
+const premiere={3:{count:11},4:{count:10,last:{number:1,date:'2021-01-19'}}};
+const newShow=seasons([finale],premiere);
+assert.equal(newShow.caption,'Новый сезон · С4 Э1');
+assert.equal(newShow.quick.action,'search');
+assert.equal(newShow.quick.season,4);
+assert.equal(newShow.quick.number,1);
+assert.equal(vaultLabel(newShow,0).mark,'search');
+assert.equal(vaultLabel(newShow,0).position.text,newShow.caption);
+assert.ok(seasons([{...finale,archived:true}],premiere).watching);
+assert.ok(!seasons([finale],{...premiere,3:{}}).watching);
+assert.ok(!seasons([finale],{...premiere,3:{count:12}}).watching);
+assert.ok(!seasons([finale],{...premiere,4:{count:12,next:{number:1,date:'2099-01-01'}}}).watching);
+assert.ok(!seasons([finale],{...premiere,4:{count:12}}).watching);
+assert.ok(!seasons([finale],premiere,[],{thrown:[7]}).watching);
+assert.ok(!seasons([finale],premiere,[],{viewed:[7]}).watching);
+assert.ok(!seasons([finale],premiere,[],{viewed:[7]},Date.UTC(2022,4,1)).watching);
+assert.ok(seasons([finale],premiere,[],{viewed:[7]},Date.UTC(2020,4,1)).watching);
+assert.ok(!seasons([{...finale,tracks:[{id:0,name:'S00E11.mkv'}]}],premiere).watching);
+const firstEpisode={id:1,name:'S04E01.mkv'};
+const season4={hash:'new',key:seen.key,tracks:[{...firstEpisode,ready:true}]};
+assert.equal(seasons([finale,season4],premiere).quick.hash,season4.hash);
+const archived4={...season4,archived:true,tracks:[{...firstEpisode,online:true}]};
+assert.equal(seasons([finale,archived4],premiere).quick.online,true);
+assert.equal(seasons([{...finale,extras:[firstEpisode]}],premiere).quick.action,'download');
+assert.ok(!seasons([finale,{...season4,history:{1:{percent:100,rev:1}}}],premiere).watching);
+assert.ok(!seasons([finale,{...season4,tracks:[{id:1,name:'Unknown.mkv'}]}],premiere).watching);
+const viewedFinale={card:'tv_7',season:3,episode:11,percent:100,updated:20};
+assert.equal(seasons([],premiere,[viewedFinale]).quick.action,'search');
+assert.equal(seasons([season4],premiere,[viewedFinale]).quick.hash,'new');
+assert.ok(!seasons([],premiere,[{...viewedFinale,episode:undefined}]).watching);
+assert.ok(!seasons([],premiere,[viewedFinale,{...viewedFinale,season:4,episode:1,updated:15}]).watching);
+assert.ok(!seasons([finale],premiere,[{...viewedFinale,season:4,episode:1,percent:40}]).quick);
+assert.ok(!seasons([],premiere,[viewedFinale],{thrown:[7]}).watching);
+console.log('Confirmed season finales, search, download, local/archived sources and private profile exclusions OK');
+
+let lookup;
+const jobs=[];
+vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
+    var now=Date.now(), active;
+    Date.now=function(){return now;};
+    L={Activity:{active:function(){return active;}},Api:{seasons:function(card,ns,done){
+        jobs.push({id:card.id,n:ns[0],done:done});
+    }}};
+    jq=function(){return {each:function(){}};};
+    capture({offer:function(id,open){
+        active=open?{movie:{id:id,name:'Demo'}}:null;
+        return nextSeasonPoint([],1,2,'ln-tv-'+id);
+    },tick:function(){now+=3600001;updateCalendars();}});
+`,true),{window:{},location:{},jobs,setTimeout(){},clearTimeout(){},capture:v=>lookup=v});
+for(let id=1;id<=15;id++)lookup.offer(id);
+assert.equal(jobs.length,2);
+lookup.offer(15,true);
+jobs[0].done({1:{episodes:[{episode_number:1},{episode_number:2}]}});
+assert.equal(jobs[2].id,15);
+lookup.offer(1);
+jobs[1].done({1:{episodes:[{episode_number:2}]}});
+lookup.offer(2); // A sparse response does not establish a finale.
+for(let i=2;i<jobs.length;i++){
+    const job=jobs[i];
+    if(job.id===1 && job.n===2)job.done({2:{episodes:[{episode_number:1,air_date:'2020-04-04'}]}});
+    else job.done();
+}
+assert.equal(jobs.length,14); // 12 background titles, one explicit card, one second season.
+assert.equal(lookup.offer(1).action,'search');
+assert.equal(lookup.offer(2),undefined);
+for(let id=1;id<=15;id++)lookup.offer(id);
+assert.equal(jobs.length,14);
+lookup.tick();
+for(let id=1;id<=15;id++)lookup.offer(id);
+assert.deepEqual(jobs.slice(14).map(job=>job.id),[13,14]);
+console.log('Premiere lookup queue, foreground priority, sparse calendars, cache and next batch OK');
 
 // Observe native playback only when an exact player hash proves ownership.
 let events;

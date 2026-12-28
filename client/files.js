@@ -233,7 +233,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(!tasks.length){back(where);return;}
             if(!groups.length)startTasks=true;
             tasks.forEach(function(t){t.watch=summary(t,true);});
-            var at=0, index=0, selected, target=remembered||(restart?resume:continuation(tasks));
+            var at=0, index=0, selected, target=remembered||(restart?resume:vaultContinuation(key,tasks,false));
             if(resume && resume.quick && target && (target.hash!==resume.hash || target.id!==resume.id))target=null;
             while(at<groups.length && groups[at].remote)at++;
             if(target)groups.forEach(function(g,s){
@@ -252,7 +252,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             var preselect;
             if(suggestion && !warning && tasks.length===rows.length){
                 // Recheck the history, release and file identity after fetching the live manifests.
-                var actual=seriesPoint(tasks,true);
+                var actual=vaultContinuation(key,tasks,true);
                 if(actual && actual.action===suggestion.action && actual.number===suggestion.number &&
                     actual.season===suggestion.season && actual.hash===suggestion.hash &&
                     actual.id===suggestion.id && actual.name===suggestion.name){

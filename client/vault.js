@@ -139,13 +139,17 @@ function vaultLinkedPoint(item,road){
     if(item.episode){point.episode=item.episode;point.season=item.season;}
     return point;
 }
-function vaultProfile(){
+function vaultProfile(focus){
     var fav=vaultFavorites(), typed=Object.create(null), points=Object.create(null), ids=Object.create(null);
-    var movies=Object.create(null);
+    var movies=Object.create(null), seasons=Object.create(null);
     var viewed=vaultLocal() && L.Storage && L.Storage.get && L.Storage.get('file_view','{}') || {};
     function accept(key,p){
-        if(!p || p.profile>0 || !started(p))return;
-        if(key.indexOf('ln-tv-')===0 && (p.season==null || !vaultEpisode(p.season,p.episode)))return;
+        if((focus && focus!==key) || !p || p.profile>0 || !started(p))return;
+        if(key.indexOf('ln-tv-')===0){
+            if(p.season==null || !vaultEpisode(p.season,p.episode))return;
+            // Rewatching the previous finale must not make an old premiere new.
+            seasons[key]=Math.max(seasons[key]||0,p.season);
+        }
         if(!points[key] || (p.updated||0)>=(points[key].updated||0))points[key]=p;
     }
     Object.keys(viewed).forEach(function(h){
@@ -155,6 +159,7 @@ function vaultProfile(){
     function register(d,native){
         if(!vaultKnown(d))return;
         var k=movieKey(d);
+        if(focus && focus!==k)return;
         if(native)ids[d.id]=k;
         var card=cardData(d,k);
         if(!card)return;
@@ -173,7 +178,8 @@ function vaultProfile(){
         var p=viewed[h];
         if(movies[h] && p && !p.card)accept(movies[h],p);
     });
-    ['like','wath','book','history','look','continued','viewed','scheduled','thrown'].forEach(function(type){
+    var kinds=focus?['viewed','thrown']:['like','wath','book','history','look','continued','viewed','scheduled','thrown'];
+    kinds.forEach(function(type){
         function apply(key,i){
             var e=typed[key];
             if(!e)return;
@@ -188,7 +194,33 @@ function vaultProfile(){
         twins.forEach(function(k){if(vaultTwins[k][type])apply(k,0);});
     });
     function isMark(type){return ['look','continued','viewed','scheduled','thrown'].indexOf(type)>=0;}
-    return {typed:typed,points:points};
+    return {typed:typed,points:points,seasons:seasons};
+}
+function vaultNewSeason(key,entry,point){
+    if(!point || !point.premiere || entry.thrown)return false;
+    if(!entry.viewed)return true;
+    // Keep an explicit Viewed mark unless the premiere really came later.
+    var at=vaultDates[vaultListKey('mark',key)];
+    return at>0 && !!point.airDate && point.airDate>dateKey(at);
+}
+function vaultContinuation(key,rows,suggest,profile){
+    var point=continuation(rows,suggest);
+    if(preview || !/^ln-tv-\d+$/.test(key) || !L || !vaultLocal() ||
+        (point && !point.premiere && !point.action))return point;
+    // The grid already built this projection once. For a full card, only
+    // resolve its own TV timeline and the two relevant manual marks.
+    profile=profile || vaultProfile(key);
+    var p=profile.points[key], e=profile.typed[key] || {};
+    if(point && point.premiere && (!vaultNewSeason(key,e,point) || profile.seasons[key]>=point.season))point=undefined;
+    if(!p || e.thrown)return point;
+    if(rows.some(function(t){
+        return (t.lastWatched && !(p.updated>t.lastWatched)) ||
+            (!t.lastWatched && Object.keys(t.history||{}).length>0);
+    }))return point;
+    if(!finished(p) || !p.season || profile.seasons[key]>p.season)return point && !point.premiere?point:undefined;
+    var next=nextSeasonPoint(rows,p.season,p.episode,key);
+    if(!vaultNewSeason(key,e,next))return point;
+    if(suggest || !next.action)return next;
 }
 // Keep imported bookmarks intact. Hiding a queued title from the backlog
 // must never write a removal to the shared profile.
@@ -210,10 +242,9 @@ function vaultEntries(){
             var memo=L.Storage.get(cardSlot(key),'{}');
             if(memo && memo.data && memo.data.poster_path)e.card=memo.data;
         }
-        var latest, lastFile=0, point=continuation(tasks,true), online=profile.points[key];
-        // A release notice alone does not mean we reached this episode.
-        // Use the same exact next-episode decision as the full card.
-        if(point && point.action && point.action!=='search')point=null;
+        var latest, lastFile=0, point=vaultContinuation(key,tasks,true,profile), online=profile.points[key];
+        // A future air date alone is not a reason to return to Watching.
+        if(point && point.action==='date')point=null;
         tasks.forEach(function(t){
             var at=(t.addedOn||0)*1000;
             e.added=Math.max(e.added,at);
@@ -233,9 +264,9 @@ function vaultEntries(){
         var isTv=key.indexOf('ln-tv-')===0, fromProfile=online && (!latest || online.updated>lastFile);
         var p=fromProfile?online:latest, complete=p && finished(p);
         var onlineResume=online && !finished(online) && (isTv || !complete);
-        // A confirmed search target is actionable even without a local file.
+        // An exact download or search is actionable without a local file.
         e.autoWatching=!!((isTv || !complete) && (point || onlineResume));
-        e.watching=!!(!e.thrown && !e.viewed && (e.autoWatching || e.look || e.continued));
+        e.watching=!!(!e.thrown && (!e.viewed || point && point.premiere) && (e.autoWatching || e.look || e.continued));
         // Finishing one episode is not proof of finishing a series.
         e.autoWatched=!!(!isTv && complete);
         e.watched=!!(e.viewed || e.autoWatched);
@@ -245,7 +276,9 @@ function vaultEntries(){
         e.progress=p;
         e.caption='';
         if(point && (!fromProfile || !onlineResume)){
-            e.caption=point.action==='search'?'С'+point.season+' · Найти серию '+point.number:point.label;
+            if(point.premiere)e.caption='Новый сезон · С'+point.season+' Э1';
+            else if(point.action==='download')e.caption='С'+point.season+' · Докачать серию '+point.number;
+            else e.caption=point.action==='search'?'С'+point.season+' · Найти серию '+point.number:point.label;
             if(e.watching)e.quick=point;
         }
         else if(onlineResume)e.caption=[online.season!=null?'С'+online.season:'',online.episode?'Серия '+online.episode:'',

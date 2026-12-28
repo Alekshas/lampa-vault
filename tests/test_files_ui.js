@@ -108,3 +108,27 @@ links.files[0].online=false;
 assert.equal(picks()[0],second.hash);
 assert.equal(api.seasonGroups([second,partial])[0].items[0].best.t,partial);
 console.log('Saved sources, partial restore, exact selection, cancellation and grouped file rows OK');
+
+// Keep the translation for this season, but never seek into another encode.
+{
+    const make=(hash,numbers)=>({hash,key,history:{},files:numbers.map((num,id)=>({
+        id,name:'S0'+num+'.mkv',video:true,priority:1,url:'/file/'+hash+'/'+id
+    }))});
+    const a=make('a',['1E01','1E02','1E03','2E01']), b=make('b',['1E01','1E02','1E03','2E01']);
+    const rows=[a,b], best=()=>api.seasonGroups(rows);
+    b.history[0]={rev:11,percent:100,time:1372};
+    rows.forEach(t=>t.watch=api.summary(t,true));
+    assert.equal(api.continuation(rows).hash,b.hash);
+    assert.equal(best()[0].items[1].best.t,b);
+    assert.equal(best()[1].items[0].best.t,a);
+    const g=best()[0], play=api.seasonQueue(g,g.items[1].variants[0],'Demo');
+    assert.equal(play.tasks.at(-1),a);
+    a.history[1]={rev:9,percent:35,time:495};
+    assert.equal(api.continuation(rows).hash,a.hash);
+    assert.equal(best()[0].items[1].best.t,a);
+    delete a.history[1];
+    b.files[1].url='';
+    assert.equal(api.continuation(rows).hash,a.hash);
+    assert.equal(best()[0].items[1].best.t,a);
+    console.log('Season preference, explicit playlist choice, missing variant and exact progress OK');
+}
