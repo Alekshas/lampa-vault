@@ -129,6 +129,7 @@ function vaultCatalog(object){
     var order=choice(object.lvOrder,tab===vaultDownloads?vaultOrders.length:vaultOrders.length-1,vaultDefaultOrders[tab]);
     var toolbar=jq('<div class="lv-tabs" role="tablist"></div>');
     var section=-1, root, reset, list=[], map=Object.create(null), ready=false, timer, owner={heading:heading,queue:queue};
+    var generation=0, enterWhenReady=false;
     var comp=L.Maker.make('Category',object);
     var context={where:'content',downloads:tab===vaultDownloads,root:function(){return root;}};
     if(!vaultHeld && !preview)try{vaultHeld=Number(L.Storage.get(vaultHoldSlot,'0'))===1;}catch(e){}
@@ -153,9 +154,9 @@ function vaultCatalog(object){
         }
         return true;
     }
-    function select(nextTab,nextType,nextOrder,restore,nextLiked){
+    function select(nextType,nextOrder,restore,nextLiked){
         if(!content())return;
-        L.Activity.replace({page:1,lvTab:nextTab,lvType:nextType,lvOrder:nextOrder,lvFocus:restore||'',
+        L.Activity.replace({page:1,lvTab:tab,lvType:nextType,lvOrder:nextOrder,lvFocus:restore||'',
             lvLiked:nextLiked===undefined?liked:nextLiked,title:vaultTitle});
     }
     function filters(){
@@ -164,16 +165,16 @@ function vaultCatalog(object){
         function sorting(ids,heading){
             return ids.map(function(id,i){
                 return {title:vaultOrders[id],heading:i===0?heading:'',checked:id===order,run:function(){
-                    if(id!==order)select(tab,type,id);
+                    if(id!==order)select(type,id);
                 }};
             });
         }
         var rows=vaultTypes.map(function(label,i){
             return {title:label,heading:i===0?'Тип':'',checked:i===type,run:function(){
-                if(i!==type)select(tab,i,order);
+                if(i!==type)select(i,order);
             }};
         }).concat({title:'Нравится',icon:vaultIcons.heart,checked:liked,run:function(){
-            select(tab,type,order,'',!liked);
+            select(type,order,'',!liked);
         }},sorting(common,'Сортировка'));
         rows.push({title:'Другие варианты',subtitle:selected>=0?vaultOrders[order]:'',stay:true,run:function(render,i){
             render(sorting(more,'Другие варианты сортировки'),Math.max(0,selected),function(){render(rows,i);});
@@ -207,7 +208,8 @@ function vaultCatalog(object){
                 var wanted=comp.last && comp.last.lvPoster, key=wanted && wanted.lnGroup;
                 if(key && fresh.length && !fresh.some(function(e){return e.key===key;}))
                     key=fresh[Math.min(comp.active||0,fresh.length-1)].key;
-                return select(tab,type,order,key);
+                if(section>=0)return rebuild(tab,section);
+                return select(type,order,key);
             }
             // Refresh status in place. Never reorder items under a moving focus.
             fresh.forEach(function(e){map[e.key]=e;});
@@ -218,13 +220,14 @@ function vaultCatalog(object){
         },0);
     }
     function page(number,done){
-        var entries=list.slice((number-1)*24,number*24), missing=[], byKey=Object.create(null);
+        var entries=list.slice((number-1)*24,number*24), missing=[], byKey=Object.create(null), version=generation;
+        function stale(){return context.dead || version!==generation;}
         entries.forEach(function(e){
             if(e.card)byKey[e.key]=e.card;
             else missing.push({key:e.key,rows:e.rows.length?e.rows:e.archives.length?e.archives:[{name:'Карточка '+e.key.split('-').pop()}]});
         });
         function finish(data){
-            if(context.dead)return;
+            if(stale())return;
             if(data)data.results.forEach(function(d){byKey[d.lnGroup]=d;});
             done({page:number,total_pages:Math.ceil(list.length/24),results:entries.map(function(e){
                 var d=byKey[e.key], item={lnGroup:e.key};
@@ -233,8 +236,35 @@ function vaultCatalog(object){
                 return item;
             })});
         }
-        if(missing.length)loadPage(missing,1,finish,function(){return context.dead;});
+        if(missing.length)loadPage(missing,1,finish,stale);
         else finish();
+    }
+    // Keep the native Category and its controller alive, replacing just the
+    // cards. An outstanding metadata lookup may belong to a previous tab.
+    function rebuild(i,focus){
+        generation++;
+        ready=false;reset=null;enterWhenReady=false;
+        clearTimeout(timer);timer=null;
+        section=focus;
+        if(tab!==i)order=object.lvOrder=vaultDefaultOrders[i];
+        tab=object.lvTab=i;
+        object.lvFocus='';
+        context.downloads=tab===vaultDownloads;
+        toolbar.find('.lv-tab').attr('aria-selected','false').eq(tab).attr('aria-selected','true');
+        L.Arrays.destroy(comp.items);
+        comp.body.textContent='';
+        comp.items=[];comp.pages={};comp.loaded=[];comp.last=null;
+        comp.active=comp.added=0;
+        comp.total_pages=object.page=1;
+        comp.next_wait=false;
+        comp.scroll.reset();
+        focusTab(focus);
+        populate(false);
+    }
+    function navigate(i){
+        enterWhenReady=false;
+        if(i>=0 && i<vaultTabs.length && i!==tab)return rebuild(i,i);
+        focusTab(i);
     }
     function focusTab(i){
         i=Math.max(0,Math.min(vaultTabs.length,i));
@@ -247,6 +277,7 @@ function vaultCatalog(object){
         if(right>nav.scrollLeft+nav.clientWidth)nav.scrollLeft=right-nav.clientWidth;
     }
     function cards(){
+        if(!ready){enterWhenReady=true;return;}
         if(reset){
             section=-1;
             L.Controller.collectionSet(reset.parent());
@@ -268,11 +299,11 @@ function vaultCatalog(object){
         control.down=function(){if(section>=0)cards();else if(!reset)down();};
         control.left=function(){
             if(section<0 && !reset)left();
-            else if(section>0)focusTab(section-1);
+            else if(section>0)navigate(section-1);
             else back('menu');
         };
         control.right=function(){
-            if(section>=0)focusTab(section+1);
+            if(section>=0)navigate(section+1);
             else if(reset)focusTab(vaultTabs.length);
             else right();
         };
@@ -293,19 +324,25 @@ function vaultCatalog(object){
             jq('<div class="lv-tab selector" role="tab"></div>').text(label).attr('aria-selected',i===tab?'true':'false')
                 .on('hover:enter',function(){
                     if(!content())return;
-                    if(i===tab)cards();else select(i,type,undefined);
+                    if(i===tab)cards();else navigate(i);
                 }).appendTo(toolbar);
         });
         var caption='Фильтры'+(type?' · '+vaultTypes[type]:'')+(liked?' · Нравится':'');
         jq('<div class="lv-filter selector" role="button">'+vaultIcons.filter+'<span></span></div>')
             .on('hover:enter',filters).appendTo(toolbar).find('span').text(caption);
+        populate(true);
+    }
+    function populate(initialBuild){
         collect();
+        heading();
         if(!list.length){
             var message=liked?'Нет подходящих карточек':type?'В этой вкладке нет '+(type===1?'фильмов':'сериалов'):'Здесь пока пусто';
             var empty=jq('<div class="lv-empty"></div>').text(message).appendTo(comp.body);
             if(type || liked)reset=jq('<div class="lv-reset selector" role="button">Сбросить фильтры</div>')
-                .on('hover:enter',function(){select(tab,0,order,'',false);}).appendTo(empty);
-            ready=true;comp.activity.loader(false);return;
+                .on('hover:enter',function(){select(0,order,'',false);}).appendTo(empty);
+            ready=true;
+            if(initialBuild)comp.activity.loader(false);
+            return;
         }
         // Restore only the pages that were visible before a membership change.
         // A tab or filter change always starts at the beginning.
@@ -320,8 +357,12 @@ function vaultCatalog(object){
             if(data.page<target)return page(data.page+1,append);
             object.page=data.page;
             data.results=initial;
-            ready=true;section=-1;
-            comp.build(data);
+            ready=true;
+            if(initialBuild)comp.build(data);
+            else{
+                comp.emit('build',data);
+                if(content() && enterWhenReady)cards();
+            }
         }
         page(1,append);
     }
@@ -341,6 +382,11 @@ function vaultCatalog(object){
             node.lvPoster=d;
             if(d.lnGroup===object.lvFocus)comp.last=node;
             vaultPaint(node,map[d.lnGroup],tab);
+        },
+        // Category sets the navigation collection to cards at the end of
+        // each scroll animation. Retain the toolbar while browsing tabs.
+        onScroll:function(){
+            if(section>=0 && content() && L.Controller.own(comp))focusTab(section);
         },
         onController:controller,onRight:filters,
         onStart:function(){vaultGridOwner=owner;heading();},
