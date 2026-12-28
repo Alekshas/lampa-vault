@@ -22,7 +22,7 @@ PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.
                 'client/vault.js','client/vault-menu.js','client/vault-grid.js',
                 'client/vault-menu.css','client/vault-grid.css','client/file-ui.css')
 TESTS=('test.py','test_archives.py','test_qbt_url.py','test_history_start.py','test_main.py','test_chain.py','test_sync.py','test_split.py','smoke.py',
-       'harness.js','test.js','test_vault_grid.js','test_files_ui.js','test_chain.js','test_sync.js',
+       'harness.js','test.js','test_capture8.js','test_vault_grid.js','test_files_ui.js','test_chain.js','test_sync.js',
        'fixtures/lampac.yml','fixtures/lampac-beta23.yml','test_gateway.py')
 DEPLOY=('deploy/compose.yml','deploy/portainer/START.txt','deploy/portainer/HELP.txt',
         'deploy/portainer/portainer.env.example')
@@ -219,7 +219,7 @@ def main():
         print('Проверяю плагин, API и Compose',version,flush=True)
         tests=run_test('test.py','-v')
         print(next(line for line in tests.splitlines() if line.startswith('Ran ')),'+ JS OK',flush=True)
-        for script in ('test_vault_grid.js','test_files_ui.js'):
+        for script in ('test_capture8.js','test_vault_grid.js','test_files_ui.js'):
             print(run('node',script,cwd=work).strip(),flush=True)
         for test in ('test_main.py','test_chain.py','test_sync.py'):
             print('\n'.join(line for line in run_test(test).splitlines()

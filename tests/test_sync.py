@@ -46,6 +46,10 @@ def main():
                 conn.execute("INSERT INTO progress VALUES(1,'fixture',7,301,1440,21)")
             threading.Thread(target=http.serve_forever, args=(.01,), daemon=True).start()
             try:
+                sync(dict(),url,400,route='source')
+                with patch.object(b,'q',return_value=[]):
+                    selected=dict(hash='ab'*20,key='ln-movie-321',id=1,name='Demo.mp4',size=15)
+                    assert sync(selected,route='source')['files']==1
                 external({}, url, 400)
                 external(dict(event='launch'), url, 400)
                 with patch.object(b, 'SYNC_ORIGIN', ''):

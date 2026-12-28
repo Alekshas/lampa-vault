@@ -39,10 +39,11 @@ function externalPlayer(stamp,savePoint){
         if(session)store(null);
         hidden=waiting=false;
         if(!data || !data.torrent_hash || !vaultLocal())return;
+        // A selected file can still be replayed when Lampa has no Timeline.
+        vaultOnlineStart(data,true);
         if(!data.timeline){report('unmatched');return;}
         var hash=String(data.timeline.hash);
         if(activePlay && activePlay.byHash && hash in activePlay.byHash)return;
-        vaultOnlineStart(data,true);
         var rendered=renderedTorrents && renderedTorrents.get(data);
         if(rendered)vaultMatchPlaylist(data,rendered.movie,rendered.items);
         var selected=recentOnline[hash];

@@ -182,5 +182,116 @@ class SavedSourceTest(unittest.TestCase):
                          self.point)
 
 
+class CaptureTest(unittest.TestCase):
+    q = fixture.Test.q
+    h = fixture.h
+    key = 'ln-tv-123'
+
+    def setUp(self):
+        fixture.Test.setUp(self)
+        sync = patch.object(vault, 'SYNC_ORIGIN', 'http://lampa.test')
+        sync.start()
+        self.addCleanup(sync.stop)
+        self.pick = dict(hash=self.h, key=self.key, id=1, name='series/S01E01.mkv', size=6, season=1, episode=1)
+
+    def test_external_source_does_not_make_a_download_or_invent_progress(self):
+        source = lambda d: vault.dispatch('source', d)
+        self.assertEqual(source(self.pick), dict(ok=True, files=1))
+        self.assertEqual(source(dict(self.pick, id=5, name='extra.mkv', episode=2)),dict(ok=True,files=2))
+        self.assertEqual(vault.history(self.h), {})
+        self.assertFalse(any(f for _,f in self.calls))
+        vault.init_history()
+        result = vault.dispatch('list',{})
+        self.assertFalse(result['items'])
+        row, = result['archives']
+        self.assertTrue(row['torrserverArchive'])
+        self.assertEqual([f['id'] for f in row['tracks']],[0,4])
+        first = row['tracks'][0]
+        self.assertEqual((first['season'],first['episode']),(1,1))
+        self.assertTrue(first['lastUsed'] > 0)
+        self.assertTrue(vault.dispatch('online',dict(self.pick,id=0,session=3))['proof'])
+        for bad in (dict(id=1,name='other.mkv'),dict(key='ln-tv-333'),dict(key='ln-movie-12'),
+                    dict(id=False),dict(id=0),dict(name='../a.mp4'),dict(name='https://test/movie.mkv'),
+                    dict(size=-1),dict(episode=0),dict(url='bad'),dict(name='script.js')):
+            self.assertRaises(vault.Issue,source,dict(self.pick,**bad))
+        with patch.object(vault,'PREVIEW',True):
+            self.assertRaises(vault.Issue,source,self.pick)
+        with patch.object(vault,'SYNC_ORIGIN',''):
+            self.assertRaises(vault.Issue,source,self.pick)
+
+    def test_import_merge_is_repeatable_and_keeps_real_selection(self):
+        d = dict(hash=self.h,key=self.key,title='Show',addedOn=123,files=[])
+        vault.dispatch('source',d)
+        self.assertFalse(vault.dispatch('files',dict(hash=self.h))['files'])
+        d['files'] = [dict(id=1,name=self.pick['name'],size=6), dict(id=3,name='S01E03.mkv',size=8)]
+        vault.dispatch('source',d)
+        self.assertNotIn('lastUsed',archives.find(vault.DB,self.h)['videos'][0])
+        vault.dispatch('source',self.pick)
+        before = vault.dispatch('files', dict(hash=self.h))
+        vault.dispatch('source',d)
+        self.assertEqual(before,vault.dispatch('files',dict(hash=self.h)))
+        self.assertIn('lastUsed',before['files'][0])
+        self.assertNotIn('lastUsed',before['files'][1])
+        d['files'][1]['id']=1
+        self.assertRaises(vault.Issue,vault.dispatch,'source',d)
+
+    def test_shadow_handles_webui_removal_and_excluded_episode(self):
+        vault.add(dict(uri=fixture.uri,key=self.key))
+        self.t.update(magnet_uri=fixture.uri,added_on=123)
+        self.fs[0].update(name=self.pick['name'],priority=0)
+        row, = vault.dispatch('list',{})['items']
+        self.assertTrue(row['sourceSaved'] and row['sourceReplay'])
+        self.assertNotIn('archived',row['extras'][0])
+        vault.dispatch('source',self.pick)
+        row, = vault.dispatch('list',{})['items']
+        self.assertTrue(row['extras'][0]['online'] and row['extras'][0]['lastUsed'])
+        self.assertTrue(vault.dispatch('online',dict(self.pick,id=0,session=7))['proof'])
+        self.t={}
+        vault.init_history()
+        row, = vault.dispatch('list',{})['archives']
+        self.assertFalse(row['torrserverArchive'])
+        self.assertTrue(row['restorable'])
+        self.assertEqual(row['total'],3)
+        self.assertNotIn('tracker.test',json.dumps(row))
+
+    def test_private_and_draft_never_promoted_by_capture(self):
+        vault.add(dict(uri=fixture.uri,key=self.key,pick=True))
+        self.t.update(magnet_uri=fixture.uri,added_on=123,state='stoppedDL')
+        vault.dispatch('list',{})
+        self.assertIsNone(archives.find(vault.DB,self.h))
+        self.properties=dict(private=True)
+        self.t.update(tags=vault.TAG+','+self.key,state='downloading')
+        row=vault.dispatch('files',dict(hash=self.h))
+        self.assertFalse(row['sourceReplay'] or any(f['online'] for f in row['files']))
+        self.t={}
+        self.assertRaises(vault.Issue,vault.dispatch,'source',self.pick)
+
+    def test_partial_native_manifest_maps_by_unique_relative_path(self):
+        vault.dispatch('source',self.pick)
+        target=dict(id=0,name=self.pick['name'],size=6)
+        start=vault.dispatch('add',dict(archive=self.h,key=self.key,pick=True,restore=target))
+        self.t['infohash_v1']=self.h
+        self.fs[1].update(name='S01E01.mkv')
+        args=dict(start,ids=[2],restore=target)
+        self.assertRaises(vault.Issue,vault.dispatch,'choose',dict(args,ids=[0]))
+        with patch.dict(self.fs[2],name='S01E01.mkv'):
+            self.assertRaises(vault.Issue,vault.dispatch,'choose',args)
+        self.assertFalse(any(k=='filePrio' for k,_ in self.calls))
+        vault.dispatch('choose',args)
+        self.assertEqual([f['priority'] for f in self.fs],[0,1,0])
+        self.assertGreater(vault.dispatch('files',dict(hash=self.h))['files'][1]['lastUsed'],0)
+
+    def test_history_cannot_be_reassigned_by_a_different_index(self):
+        vault.dispatch('source',self.pick)
+        with closing(sqlite3.connect(vault.DB)) as db,db:
+            db.execute("INSERT INTO progress VALUES(1,?,0,3,20,15)", (self.h,))
+        vault.add(dict(uri=fixture.uri,key=self.key))
+        self.t['infohash_v1']=self.h
+        self.fs[1].update(name='S01E01.mkv')
+        self.assertRaises(vault.Issue,vault.dispatch,'files',dict(hash=self.h))
+        self.assertTrue(archives.find(vault.DB,self.h)['torrserverArchive'])
+        self.assertEqual(vault.history(self.h)['0']['time'],3)
+
+
 if __name__ == '__main__':
     unittest.main()

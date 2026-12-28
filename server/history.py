@@ -193,8 +193,9 @@ def library_metadata(path, hashes, summary=False):
                 for h, rev in db.execute('SELECT torrent,MAX(rev) FROM progress' + where + ' GROUP BY torrent', batch):
                     data[h]['historyRev'] = rev
                 continue
-            for h, stamp in db.execute('SELECT torrent,MAX(watched) FROM watch_dates' + where + ' GROUP BY torrent', batch):
-                data[h]['lastWatched'] = stamp
+            for h, i, stamp in db.execute('SELECT torrent,file,watched FROM watch_dates' + where, batch):
+                data[h]['lastWatched'] = max(data[h].get('lastWatched',0), stamp)
+                data[h].setdefault('_watched', {})[i] = stamp
             for h, n in db.execute('SELECT torrent,number FROM seasons' + where, batch):
                 data[h]['season'] = n
             for h, i, r, s, d, p in db.execute(

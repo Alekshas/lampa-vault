@@ -23,8 +23,38 @@ function vaultKnown(d){
 // Never store a stream URL, headers, or the rest of the player payload.
 var recentOnline=Object.create(null), externalTorrent=null;
 var renderedTorrents=typeof WeakMap==='function'?new WeakMap():null;
+var lastSource;
 function vaultEpisode(season,episode){
     return season>=0 && season<=9999 && season%1===0 && episode>0 && episode<=9999 && episode%1===0;
+}
+// A native torrent selection is known before ViMu takes over, even if Android
+// later kills Lampa. Only send the selected file from that exact torrent list.
+function vaultCaptureSource(file,movie,items){
+    if(preview || !config || config.syncOrigin!==page || !vaultLocal() || !vaultKnown(movie) ||
+       !file || file.isonline || file.private || file.is_private || !Array.isArray(items) ||
+       file.timeline && (file.timeline.profile>0 || activePlay && activePlay.byHash && file.timeline.hash in activePlay.byHash) ||
+       items.indexOf(file)<0 || typeof file.torrent_hash!=='string' || !/^[a-f0-9]{40}$/i.test(file.torrent_hash) ||
+       !(file.id>0 && file.id<=1000000) || typeof file.path!=='string' || typeof file.length!=='number' || file.length%1!==0 ||
+       file.length<=0 || file.length>9007199254740991)return;
+    var name=file.path.replace(/\\/g,'/').replace(/^\/+/, '');
+    if(!name || name.length>4096 || /[\x00-\x1f\x7f?]|:\/\/|magnet:|(?:passkey|token|password|&tr)=|(?:^|\/)\.{1,2}(?:\/|$)/i.test(name) ||
+       torrentFile({name:name,size:file.length},items)!==file)return;
+    var row={key:movieKey(movie),hash:file.torrent_hash.toLowerCase(),id:file.id,name:name,size:file.length};
+    var s=Number(file.season), ep=Number(file.episode);
+    if(row.key.indexOf('ln-tv-')===0 && file.season!=null && vaultEpisode(s,ep)){
+        row.season=s;row.episode=ep;
+    }
+    // openPlayer, external/start and onenter can all report the same launch.
+    var token=row.key+'/'+row.hash+'/'+row.id, now=Date.now();
+    if(lastSource && lastSource.token===token && now-lastSource.at<5000)return;
+    var sent=lastSource={token:token,at:now};
+    function failed(){if(lastSource===sent)lastSource=null;}
+    try{
+        call('source',row,function(){
+            if(reading)reading.dirty=true;
+            else if(!document.hidden)refresh();
+        },failed);
+    }catch(e){failed();}
 }
 function vaultRememberPoint(data,d){
     if(!vaultKnown(d) || !data.timeline || !data.timeline.hash)return;
@@ -42,6 +72,8 @@ function vaultRememberPoint(data,d){
 function vaultOnlineStart(data,external){
     recentOnline=Object.create(null);
     externalTorrent=null;
+    var rendered=data && renderedTorrents && renderedTorrents.get(data);
+    if(rendered)vaultCaptureSource(data,rendered.movie,rendered.items);
     if(!data || !data.timeline || !data.timeline.hash || !vaultLocal() ||
        !L.Activity || !L.Activity.active || !L.Utils || !L.Utils.hash)return;
     if(external){
@@ -66,7 +98,10 @@ function vaultTorrentEntered(e){
         renderedTorrents.set(e.element,{movie:e.params.movie,items:e.items});
         return;
     }
-    if(e.type!=='onenter' || !externalTorrent || !externalTorrent.has(e.element))return;
+    if(e.type!=='onenter')return;
+    // Also covers builds without render/start and unnumbered files without Timeline.
+    vaultCaptureSource(e.element,e.params && e.params.movie,e.items);
+    if(!externalTorrent || !externalTorrent.has(e.element))return;
     externalTorrent=null;
     vaultMatchPlaylist(e.element,e.params && e.params.movie,e.items);
 }
@@ -206,7 +241,7 @@ function vaultEntries(){
         else if(onlineResume)e.caption=[online.season!=null?'С'+online.season:'',online.episode?'Серия '+online.episode:'',
             online.time?clock(online.time):online.percent+'%'].filter(Boolean).join(' · ');
         else if(e.watching)e.caption=notices[key]?'':'Смотрю';
-        else if(!rows.length && archives.length)e.caption=e.stream?'Доступно онлайн':'Файлы удалены';
+        else if(!rows.length && archives.length)e.caption=e.stream?'Доступно онлайн':archives.some(function(t){return t.torrserverArchive;})?'Раздача сохранена':'Файлы удалены';
         return e;
     });
 }
@@ -241,7 +276,7 @@ function vaultHint(bar,key,rows,state){
         glyph=has('like')?vaultIcons.heart:has('viewed')?vaultIcons.check:vaultIcons.later;
         text=(has('like')?'Нравится':has('viewed')?'Просмотрено':'На потом')+
             (watched && !has('viewed')?' · Смотрел '+watched:'');
-    }else if(!state.resume && !matches(key).length && rows.length)text='Файлы удалены';
+    }else if(!state.resume && !matches(key).length && rows.length)text=rows.some(function(t){return t.torrserverArchive;})?'Раздача сохранена':'Файлы удалены';
     if(!text){line.remove();return;}
     if(!line.length)line=jq('<div class="lv-hint"></div>').insertAfter(bar);
     if(line.text()!==text)line.html(glyph).append(jq('<span></span>').text(text));

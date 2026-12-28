@@ -348,14 +348,32 @@ def start_selected(t, wanted):
     return result
 
 
-def check_restored_manifest(source, t, manifest):
+def check_native_history(source, actual):
+    if not source or not source['torrserverArchive']:
+        return
+    by_id = {f['id']:f for f in source['videos']}
+    for index in history(source['hash']):
+        old = by_id.get(int(index))
+        matched = old and archives.match(actual, old)
+        check(matched and matched['id'] == int(index),
+              'Изменился порядок файлов. История сохранена, выберите другую раздачу.')
+
+
+def check_restored_manifest(source, t, manifest, restore, ids):
     # A re-created magnet must select the same file even if the user's
     # qBittorrent naming convention has changed since deletion.
     actual = [dict(id=f['index'], name=f['name'], size=f['size'])
               for f in manifest if video(f) and f['size'] > 0]
+    if source.get('torrserverArchive'):
+        # TorrServer reports only the played files and uses different indices.
+        # Never move an existing history entry to a different file.
+        target = archives.match(actual, restore)
+        valid = target and ids == [target['id']]
+        check_native_history(source, actual)
+    else:
+        valid = ids == [restore['id']] and [archives.identity(v) for v in source['videos']] == sorted(actual, key=lambda f:f['id'])
     check(source['key'] == snapshot(t)['key'] and
-          len({f['index'] for f in manifest}) == len(manifest) and
-          source['videos'] == sorted(actual, key=lambda f:f['id']),
+          len({f['index'] for f in manifest}) == len(manifest) and valid,
           'Список файлов изменился. Откройте раздачу заново.')
 
 
@@ -378,10 +396,10 @@ def selected(h, t, ids, restore=None):
     if restore is not None:
         saved = archives.find(DB, h)
         check(isinstance(restore, dict) and set(restore) == {'id', 'name', 'size'} and
-              saved and saved['restorable'] and ids == [restore['id']] and
+              saved and saved['restorable'] and len(ids) == 1 and
               archives.same_file(saved, restore['name'], restore['size'], restore['id']),
               'Список файлов изменился. Откройте раздачу заново.')
-        check_restored_manifest(saved, t, fs)
+        check_restored_manifest(saved, t, fs, restore, ids)
     groups = [(wanted, 1), (all_ids - wanted, 0)] if initial else [(wanted - active, 1)]
     if not initial:
         wanted |= active
@@ -402,7 +420,7 @@ def selected(h, t, ids, restore=None):
     t = get(h)
     check(t and t.get('added_on')==original.get('added_on'), 'Раздача изменилась')
     if restore is not None:
-        check_restored_manifest(saved, t, confirmed)
+        check_restored_manifest(saved, t, confirmed, restore, ids)
     if not initial:
         check(PICK not in flags(t))
         if wanted!=active and t['state'] in STOPPED and original['state'] in STOPPED:
@@ -431,8 +449,10 @@ def selected(h, t, ids, restore=None):
     final = files(h)
     check({f['index'] for f in final if f['priority']>0}==wanted, DRAFT_WARNING)
     if restore is not None:
-        check_restored_manifest(saved, current, final)
-    return start_selected(current,wanted)
+        check_restored_manifest(saved, current, final, restore, ids)
+    result = start_selected(current,wanted)
+    mirror_source(current,final,archives.find(DB,h))
+    return result
 
 
 def video(f):
@@ -532,8 +552,7 @@ def is_saved_extra(t, f):
     if f['priority'] != 0 or PICK in flags(t) or PREVIEW:
         return False
     src = archives.find(DB, t['hash'])
-    return (src and src['key'] == snapshot(t)['key'] and src['restorable'] and
-            archives.same_file(src, f['name'], f['size'], f['index']))
+    return (f['index'], f['name'], f['size']) in saved_extras(src,snapshot(t)['key'])
 
 
 def init_history():
@@ -801,12 +820,59 @@ def start_zidoo():
     threading.Thread(target=zidoo_worker, args=(str(addr),), daemon=True, name='zidoo').start()
 
 
+def mirror_source(t, manifest, source):
+    """Reuse the catalog manifest. Only the first observation needs privacy and a write."""
+    key = snapshot(t)['key']
+    if (PREVIEW or PICK in flags(t) or not key or
+            len([x for x in flags(t) if x.startswith(('ln-movie-', 'ln-tv-'))]) != 1
+            or source and source['key'] != key):
+        return source
+    videos = sorted((dict(id=f['index'], name=f['name'], size=f['size'])
+                     for f in manifest if video(f) and f['size'] > 0), key=lambda f:f['id'])
+    check_native_history(source, videos)
+    if not videos or (source and not source['torrserverArchive'] and
+                      source['addedOn'] == (t.get('added_on') or 0) and
+                      [archives.identity(f) for f in source['videos']] == videos):
+        return source
+    if not all(archives.valid_name(f['name'],4096) for f in videos) or not archives.valid_name(t['name'],512):
+        return source
+    try:
+        # Without a known privacy status do not grant replay or permanently
+        # downgrade a previously verified archive on a transient WebUI error.
+        if not (t.get('infohash_v1') or t.get('magnet_uri')):
+            return source
+        public = public_btih(t)
+        archives.mirror(DB, t, key, videos, source, public)
+        return archives.find(DB,t['hash'])
+    except (Issue, OSError, sqlite3.Error):
+        print('Vault source snapshot deferred', flush=True)
+        return source
+
+
+def remember_native(d):
+    check(SYNC_ORIGIN and online_enabled(), 'Сохранение источников отключено')
+    h = d.get('hash')
+    check(isinstance(h,str) and HASH.fullmatch(h))
+    incoming = archives.native_files(d, video)
+    previous = archives.find(DB,h)
+    t = get(h)
+    if t:
+        check(visible(t) and PICK not in flags(t) and snapshot(t)['key']==d['key'] and public_btih(t))
+        previous = mirror_source(t, files(h), previous)
+        check(previous and not previous['torrserverArchive'])
+    # An external event never upgrades a private or unverified qBittorrent record.
+    check(not previous or previous['restorable'])
+    result = archives.native(DB,d,incoming,previous)
+    counts_cache.pop(h,None)
+    return result
+
+
 def saved_extras(source, key):
     """Keep the other episodes accessible after restoring one file."""
     if not source or not source['restorable'] or PREVIEW or source['key'] != key:
         return {}
     return {(f['id'], f['name'], f['size']): dict(archived=True, online=online_enabled(), size=f['size'])
-            for f in source['videos']}
+            for f in source['videos'] if source['archivedAt'] or f.get('lastUsed')}
 
 
 def with_counts(t, metadata=None, source=None):
@@ -814,7 +880,7 @@ def with_counts(t, metadata=None, source=None):
     h = t['hash']
     data.update((metadata if metadata is not None else library_metadata([h]))[h])
     if PICK in flags(t) or t['state'] in ('metaDL','forcedMetaDL','allocating','checkingResumeData'):
-        return data
+        return archives.decorate(data,source)
     series = data['key'].startswith('ln-tv-')
     stamp = (t.get('added_on'), bool(data['history']), series, t['progress'], t['size'], t['state'])
     saved = counts_cache.get(h)
@@ -823,6 +889,7 @@ def with_counts(t, metadata=None, source=None):
     else:
         try:
             manifest = files(h)
+            source = mirror_source(t, manifest, source)
             all_videos = [f for f in manifest if video(f)]
             videos = [f for f in all_videos if f['priority'] > 0]
             ready = [playable(t,f) for f in videos]
@@ -833,8 +900,8 @@ def with_counts(t, metadata=None, source=None):
             # The next episode may be in a different, still downloading release.
             if data['history'] or series:
                 stats['tracks'] = [dict(id=f['index'],name=f['name'],ready=ok,
-                                        online=online_candidate(t,f,data['key'])) for f,ok in zip(videos,ready)]
-            if (series or source) and not PREVIEW and len(all_videos)>len(videos):
+                                        online=online_candidate(t,f,data['key']) and (not source or source['restorable'])) for f,ok in zip(videos,ready)]
+            if (series or source and (source['archivedAt'] or any(v.get('lastUsed') for v in source['videos']))) and not PREVIEW and len(all_videos)>len(videos):
                 extras = saved_extras(source, data['key'])
                 stats['extras'] = [dict(id=f['index'], name=f['name'],
                                         **extras.get((f['index'], f['name'], f['size']), {}))
@@ -844,7 +911,7 @@ def with_counts(t, metadata=None, source=None):
             counts_cache[h] = (stamp, time.monotonic()+ttl, stats)
         except (Issue, urllib.error.HTTPError):
             counts_cache.pop(h, None)
-    return data
+    return archives.decorate(data,source)
 
 
 def cancel_metadata(h, t, d):
@@ -1030,7 +1097,7 @@ def confirmed_delete(d):
 
 # A mutation may partly succeed even when its HTTP response is lost.
 # Increment under LOCK before the first write to invalidate in-flight reads.
-CATALOG_WRITES = {'cancel','add','choose','resume','discard','delete','season'}
+CATALOG_WRITES = {'source','cancel','add','choose','resume','discard','delete','season'}
 catalog_revision = 0
 
 
@@ -1104,6 +1171,8 @@ def dispatch(route, d):
     check(not PREVIEW or route in PREVIEW_ROUTES,'Изменения загрузок отключены')
     if route in CATALOG_WRITES:
         catalog_revision += 1
+    if route=='source':
+        return remember_native(d)
     if route=='status':
         return dict(service_status(), interval=INTERVAL)
     if route == 'parser':
@@ -1131,7 +1200,7 @@ def dispatch(route, d):
     check(t, 'Загрузка больше не найдена')
     if mixed_selection(t):
         check(route=='files' and not d.get('selection'), DRAFT_WARNING)
-        return dict(snapshot(t), instance=INSTANCE, files=[], **library_metadata([h])[h])
+        return archives.decorate(dict(snapshot(t), instance=INSTANCE, files=[], **library_metadata([h])[h]),None)
     if route == 'resume':
         if d.get('retryStart') is True:
             check(snapshot(t).get('startPending'), 'Состояние раздачи изменилось')
@@ -1203,6 +1272,7 @@ def dispatch(route, d):
             return dict(data, files=[], historyRev=0)
     data.update(library_metadata([h])[h])
     data['files'] = []
+    source = None
     if t['state'] not in ('metaDL','forcedMetaDL','allocating','checkingResumeData') and (
             t['state'] != 'queuedDL' or (not data['pick'] and t['size'] > 0)):
         manifest = files(h)
@@ -1210,17 +1280,18 @@ def dispatch(route, d):
             data['fileCount'] = len(manifest)
         else:
             data.update(selection_totals(t,manifest))
+            source = mirror_source(t,manifest,archives.find(DB,h))
         extras = {}
         if not data['pick'] and any(not f['priority'] and video(f) for f in manifest):
-            extras = saved_extras(archives.find(DB,h), data['key'])
+            extras = saved_extras(source, data['key'])
         for f in manifest:
             if video(f) or Path(f['name']).suffix.lower() in ('.srt','.ass','.ssa','.vtt','.sub','.idx','.mka','.ac3','.dts'):
                 ready = playable(t, f)
                 data['files'].append(dict(id=f['index'], name=f['name'], size=f['size'],
                     progress=f['progress'], priority=f['priority'], video=video(f),
-                    online=online_candidate(t,f,data['key']),
+                    online=online_candidate(t,f,data['key']) and (not source or source['restorable']),
                     url='/_nas/play/%s/%s/%s/%s' % (h, f['index'], ticket(h,f['index']),
                         quote(Path(f['name']).name)) if ready else ''))
                 if not f['priority']:
                     data['files'][-1].update(extras.get((f['index'], f['name'], f['size']), {}))
-    return data
+    return archives.decorate(data,source)
