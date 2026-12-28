@@ -137,7 +137,7 @@ function vaultCatalog(object){
     function content(){return current() && !context.reviewing && L.Controller.enabled().name==='content';}
     function heading(){
         if(!current())return false;
-        var title='Моя библиотека', space='', warning='';
+        var title=vaultTitle, space='', warning='';
         if(tab===vaultDownloads && lastHeading){
             space=' '+lastHeading.title.replace(/^Скачанные · с/,'С').replace(/\./g,',');
             warning=lastHeading.warning?' '+lastHeading.warning:'';
@@ -156,7 +156,7 @@ function vaultCatalog(object){
     function select(nextTab,nextType,nextOrder,restore,nextLiked){
         if(!content())return;
         L.Activity.replace({page:1,lvTab:nextTab,lvType:nextType,lvOrder:nextOrder,lvFocus:restore||'',
-            lvLiked:nextLiked===undefined?liked:nextLiked,title:'Моя библиотека'});
+            lvLiked:nextLiked===undefined?liked:nextLiked,title:vaultTitle});
     }
     function filters(){
         if(!content())return;

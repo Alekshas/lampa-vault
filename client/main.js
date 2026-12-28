@@ -1,6 +1,6 @@
 // The distributed plugin is configured by its server at request time.
 var config=/*NAS_V2_CONFIG*/null;
-var pluginName='Lampa Vault';
+var pluginName='Lampa Vault', vaultTitle='Vault';
 // Keep saved deep links, row visibility and device timelines across upgrades.
 var libraryId='lampa_vault', legacyLibraryId='lampa_nas', timelinePrefix='lampa-nas-v2/';
 function isLibrary(activity){
@@ -102,8 +102,8 @@ function setup(){
             {title:'Выбрать серии',onSelect:function(){add({Link:url},null,true,grid?'content':'menu');}}
         ],cancel);
     });
-    if(L.Menu && L.Menu.addButton) L.Menu.addButton(icon,'Моя библиотека',menu);
-    else jq('.menu .menu__list').eq(0).append(jq('<li class="menu__item selector"><div class="menu__ico">'+icon+'</div><div class="menu__text">Моя библиотека</div></li>').on('hover:enter',menu));
+    if(L.Menu && L.Menu.addButton) L.Menu.addButton(icon,vaultTitle,menu);
+    else jq('.menu .menu__list').eq(0).append(jq('<li class="menu__item selector"><div class="menu__ico">'+icon+'</div><div class="menu__text">'+vaultTitle+'</div></li>').on('hover:enter',menu));
     if(!preview)L.Listener.follow('torrent',function(e){
         if(e.type==='render' && e.element && e.item && e.item.find){
             var badge=e.item.find('.torrent-item__tracker');

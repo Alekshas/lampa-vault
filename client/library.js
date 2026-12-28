@@ -746,11 +746,11 @@ function openGrid(){
     refresh(function(res){
         if(!current())return;
         if(!L.Component || (!L.Maker && !L.InteractionCategory))return library(where);
-        L.Activity.push({url:'',component:libraryId,page:1,title:'Моя библиотека',source:source()});
+        L.Activity.push({url:'',component:libraryId,page:1,title:vaultTitle,source:source()});
     },function(msg){
         if(!current())return;
         if(L.Component && L.Maker && vaultEntries().length)
-            L.Activity.push({url:'',component:libraryId,page:1,title:'Моя библиотека',source:source()});
+            L.Activity.push({url:'',component:libraryId,page:1,title:vaultTitle,source:source()});
         else back(where);
         note(msg);
     });
