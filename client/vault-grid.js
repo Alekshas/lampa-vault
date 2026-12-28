@@ -279,9 +279,12 @@ function vaultCatalog(object){
         L.Controller.collectionSet(toolbar);
         var button=toolbar.children().eq(i);
         L.Controller.collectionFocus(button,toolbar);
-        var nav=toolbar[0], pos=button[0].offsetLeft, right=pos+button[0].offsetWidth;
-        if(pos<nav.scrollLeft)nav.scrollLeft=pos;
-        if(right>nav.scrollLeft+nav.clientWidth)nav.scrollLeft=right-nav.clientWidth;
+        var nav=toolbar[0];
+        if(nav.scrollWidth<=nav.clientWidth)return;
+        // Keep the same gutter at either end when the row scrolls on a narrow screen.
+        var inset=nav.firstElementChild.offsetLeft, pos=button[0].offsetLeft, right=pos+button[0].offsetWidth;
+        if(pos-inset<nav.scrollLeft)nav.scrollLeft=pos-inset;
+        else if(right+inset>nav.scrollLeft+nav.clientWidth)nav.scrollLeft=right+inset-nav.clientWidth;
     }
     function cards(){
         if(!ready){enterWhenReady=true;return;}

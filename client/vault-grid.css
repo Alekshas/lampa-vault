@@ -1,13 +1,15 @@
 /* Native Lampa card widths, scrolling and type scale. Keep the tabs above the scroll viewport. */
-.lv-grid .lv-tabs{display:flex;align-items:center;position:relative;padding:1.55em 1.5em .35em;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+.lv-grid .lv-tabs{display:flex;align-items:center;position:relative;padding:1.1em 1.08em .4em;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
 .lv-grid .lv-tabs::-webkit-scrollbar{display:none}
-.lv-grid .lv-tabs .selector{position:relative;cursor:pointer;flex:none;line-height:1.2;color:rgba(255,255,255,.72);padding:.26em 0 .58em}
-.lv-grid .lv-tab{font-size:1.32em;margin-right:1.18em}
-.lv-grid .lv-tab[aria-selected="true"]{font-weight:600;color:white}
-.lv-grid .lv-tab[aria-selected="true"]:after{content:"";position:absolute;left:0;right:0;bottom:0;height:.13em;background:currentColor;border-radius:.2em}
+/* Keep the same paint bounds on every WebView focus change, including the space between buttons. */
+.lv-grid .lv-tabs .selector{position:relative;cursor:pointer;flex:none;line-height:1.2;color:rgba(255,255,255,.72);padding:.58em .32em;overflow:hidden;border-radius:.55em}
+.lv-grid .lv-tab{font-size:1.32em;font-weight:600;margin-right:.54em}
+.lv-grid .lv-tab[aria-selected="true"]{color:white}
+.lv-grid .lv-tab[aria-selected="true"]:not(.focus):after{content:"";position:absolute;left:.32em;right:.32em;bottom:0;height:.13em;background:currentColor;border-radius:.2em}
 .lv-grid .lv-tabs .lv-filter{font-size:1.09em;margin-left:auto;display:flex;align-items:center;color:#e4e9ef}
 .lv-grid .lv-filter svg{width:1.18em;height:1.18em;margin-right:.56em}
-.lv-grid .lv-tabs .focus,.lv-grid .lv-reset.focus{background:white;color:#121820;box-shadow:0 0 0 .32em white;border-radius:.28em}
+.lv-grid .lv-tabs .focus{background:white;color:#121820}
+.lv-grid .lv-reset.focus{background:white;color:#121820;box-shadow:0 0 0 .32em white;border-radius:.28em}
 .lv-grid .lv-empty{margin:8vh auto;text-align:center;font-size:1.2em;color:#d4dce6;width:100%}
 .lv-grid .lv-reset{display:table;margin:1.35em auto 0;padding:.3em .65em;cursor:pointer;background:rgba(255,255,255,.12);border-radius:.28em;color:white}
 .lv-grid .mapping--grid>.card{padding-bottom:1.65em}
@@ -27,8 +29,8 @@
 .head__title .lv-space.ln-deficit{color:#ffcb8f}
 .head__title .lv-hold{white-space:nowrap;color:#c3c9d3}
 @media(max-width:767px){
- .lv-grid .lv-tabs{padding-top:.75em}
- .lv-grid .lv-tab{font-size:1.1em}
+ .lv-grid .lv-tabs{padding:.38em .6em .4em}
+ .lv-grid .lv-tab{font-size:1.1em;margin-right:.22em}
  .head__title .lv-space{font-size:.68em;margin-left:.7em}
  .head__title .lv-hold{display:none}
 }
