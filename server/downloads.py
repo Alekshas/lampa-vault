@@ -675,13 +675,17 @@ def ticket(h, i):
 
 
 def stream(h, i, sig):
+    rel = stream_path(h, i, sig)
+    return '/_nas_file/' + h + '/' + quote(str(rel)), MEDIA[rel.suffix.lower()]
+
+
+def stream_path(h, i, sig):
     check(hmac.compare_digest(sig, ticket(h,i)))
     t = get(h)
     check(t and PICK not in flags(t) and t['state'] not in ('error','missingFiles','moving'))
     f = next((f for f in checked_files(t) if f['index']==i), None)
     check(f and video(f) and f['progress']==1 and f['priority'] > 0)
-    rel = media_path(h, f)
-    return '/_nas_file/' + h + '/' + quote(str(rel)), MEDIA[rel.suffix.lower()]
+    return media_path(h, f)
 
 
 def media_path(h, f):

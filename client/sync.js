@@ -279,6 +279,7 @@ function homeSync(){
         if(!warned)schedule(350);
         return true;
     }
+    installInfuse(favorite);
     externalReturn=externalPlayer(stamp,function(hash,road,at){
         var item=timeline(hash,road,at);
         if(!item || out[item.key])return;

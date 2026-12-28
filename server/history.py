@@ -162,7 +162,13 @@ def home_payload(kind, item_id, value, changed, history_tail=False):
     return json.dumps(clean,ensure_ascii=False,separators=(',',':'))
 
 
-def home_sync(path, d):
+def home_point(path, key):
+    with closing(sqlite3.connect(path)) as db:
+        row = db.execute('SELECT rev,payload FROM home_sync WHERE item=?', (key,)).fetchone()
+    return (row[0], json.loads(row[1])) if row else (0, {})
+
+
+def home_sync(path, d, *, expected_point=None):
     since, changes, seed = d.get('since'), d.get('changes'), d.get('seed',False)
     check(type(since) is int and 0<=since<2**53 and type(seed) is bool)
     check(isinstance(changes,list) and len(changes)<=HOME_BATCH)
@@ -198,6 +204,13 @@ def home_sync(path, d):
         batch.append((key,stamp,payload,removed))
     with closing(sqlite3.connect(path)) as db, db:
         db.execute('BEGIN IMMEDIATE' if batch else 'BEGIN')
+        # A player returning in another browser tab must not override a newer
+        # edit, even one uploaded late with a timestamp before playback began.
+        if expected_point is not None:
+            item, rev = expected_point
+            row = db.execute('SELECT rev,changed FROM home_sync WHERE item=?', (item,)).fetchone()
+            if (row[0] if row else 0) != rev or (row and row[1] >= batch[0][1]):
+                raise Conflict('Позиция уже изменена.')
         top = db.execute('SELECT COALESCE(MAX(rev),0) FROM home_sync').fetchone()[0]
         if since>top:
             return dict(reset=True)
@@ -236,7 +249,7 @@ def home_sync(path, d):
                     continue
             db.execute('INSERT OR REPLACE INTO home_sync(item,changed,payload) VALUES(?,?,?)',
                        (key,stamp,payload))
-        if seed:
+        if seed or expected_point is not None:
             return dict(now=now)
         # Existing devices already have a sync cursor, but no bookmark dates.
         dates = {}

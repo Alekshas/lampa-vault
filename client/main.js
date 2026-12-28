@@ -47,6 +47,7 @@ function setup(){
     if(installed)return;
     installed=true;
     nameExtension();
+    infuseNotice();
     if(L.SettingsApi && L.SettingsApi.addParam)L.SettingsApi.addParam({
         component:'interface',param:{name:spoilerSetting,type:'trigger',default:true},
         field:{name:pluginName+' · Скрывать спойлеры',

@@ -15,7 +15,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT=Path(__file__).resolve().parent
 RUNTIME=('VERSION','container/start.py','container/gateway.py','container/nginx.conf','container/home-proxy.conf','server/backend.py','server/downloads.py','server/archives.py','server/history.py',
-         'server/zidoo.py','server/qbittorrent.py','server/settings.py','server/errors.py','container/profile-owner.js')
+         'server/infuse.py','server/media_duration.py','server/zidoo.py','server/qbittorrent.py','server/settings.py','server/errors.py','container/profile-owner.js')
 PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.js','client/library.js',
                 'client/calendar.js','client/episodes.js','client/playback.js','client/files.js',
                 'client/downloads.js','client/sync.js','client/external.js','client/styles.css',
@@ -23,7 +23,7 @@ PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.
                 'client/vault-menu.css','client/vault-grid.css','client/file-ui.css')
 TESTS=('test.py','test_archives.py','test_qbt_url.py','test_history_start.py','test_main.py','test_chain.py','test_sync.py','test_split.py','smoke.py',
        'harness.js','test.js','test_capture8.js','test_vault_grid.js','test_files_ui.js','test_chain.js','test_sync.js',
-       'fixtures/lampac.yml','fixtures/lampac-beta23.yml','test_gateway.py')
+       'test_infuse.py','test_infuse.js','test_media_duration.py','fixtures/lampac.yml','fixtures/lampac-beta23.yml','test_gateway.py')
 DEPLOY=('deploy/compose.yml','deploy/portainer/START.txt','deploy/portainer/HELP.txt',
         'deploy/portainer/portainer.env.example')
 PLATFORMS=('linux/amd64','linux/arm64')
@@ -219,12 +219,13 @@ def main():
         print('Проверяю плагин, API и Compose',version,flush=True)
         tests=run_test('test.py','-v')
         print(next(line for line in tests.splitlines() if line.startswith('Ran ')),'+ JS OK',flush=True)
-        for script in ('test_capture8.js','test_vault_grid.js','test_files_ui.js'):
+        for script in ('test_capture8.js','test_vault_grid.js','test_files_ui.js','test_infuse.js'):
             print(run('node',script,cwd=work).strip(),flush=True)
         for test in ('test_main.py','test_chain.py','test_sync.py'):
             print('\n'.join(line for line in run_test(test).splitlines()
                             if line.startswith('PASS ')),flush=True)
-        for suite in ('test_qbt_url.py','test_history_start.py','test_archives.py','test_gateway.py'):
+        for suite in ('test_qbt_url.py','test_history_start.py','test_archives.py','test_gateway.py',
+                      'test_media_duration.py','test_infuse.py'):
             result=run_test(suite,'-v')
             print(suite,next(line for line in result.splitlines() if line.startswith('Ran ')),flush=True)
         if not args.local:

@@ -232,6 +232,23 @@ status,raw,_=request('/_nas/files','POST',dict(hash=task['hash']))
 assert status==200
 stream=json.loads(raw)['files'][0]['url']
 assert request(stream,Range='bytes=3-5')==(206,b'345','bytes 3-5/10')
+body=dict(hash=task['hash'],id=0,rev=task['history']['0']['rev'],url=f'http://{ip}:9121'+stream)
+assert request('/_nas/infuse','POST',body,Origin=f'http://{ip}:9121')[0]==400
+assert request('/_nas/infuse','POST',body,**{'X-Lampa-Vault':''})[0]==400
+status,raw,_=request('/_nas/infuse','POST',body)
+assert status==200 and json.loads(raw)['position']==301
+callback=urlsplit(json.loads(raw)['callback'])
+assert callback.netloc==f'{ip}:9121'
+assert request(callback.path,'HEAD')[0]==400
+assert request(callback.path,Purpose='prefetch')[0]==400
+for status in ('error','expired'):
+    c=http.client.HTTPConnection('127.0.0.1',9121,timeout=4)
+    c.request('GET',callback.path+'?errorCode=100',headers={'Host':callback.netloc})
+    with c.getresponse() as r:
+        assert r.status==303 and r.getheader('Location')==origin+'/?vault_infuse='+status
+        assert r.getheader('Referrer-Policy')=='no-referrer' and not r.read()
+    c.close()
+assert json.loads(request('/_nas/files','POST',dict(hash=task['hash']))[1])['history']==task['history']
 assert request('/_nas_file/'+task['hash']+'/demo.mp4')[0]==404
 """
 

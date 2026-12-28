@@ -2,6 +2,34 @@
 // Android can deliver a result before appready, after Lampa has lost the original
 // callback. Keep only the numeric result until the local profile is ready.
 var pendingAndroid=[], externalReturn;
+// Only handle a native selection we can match to its original rendered card.
+// Vault files, arbitrary video URLs and the cloud profile never use this path.
+function installInfuse(favorite){
+    if(!L.Player || !L.Player.listener || !L.Player.listener.follow || !renderedTorrents ||
+       !L.Platform || !L.Platform.is || !L.Platform.is('apple'))return;
+    var passing=false;
+    L.Player.listener.follow('create',function(event){
+        var data=event && event.data, row=data && renderedTorrents.get(data);
+        if(passing || !row || !useInfuse(true) || !vaultLocal() || typeof event.abort!=='function' ||
+           !data.timeline || data.timeline.profile>0 || data.launch_player || data.quality ||
+           data.isonline || data.private || data.is_private || !/^[a-f0-9]{40}$/i.test(data.torrent_hash) ||
+           !infuseStream(data.url,data.torrent_hash))return;
+        var hash=String(data.timeline.hash);
+        if(!/^[1-9]\d{0,13}$/.test(hash))return;
+        vaultMatchPlaylist(data,row.movie,row.items);
+        var item=recentOnline[hash], viewed=L.Storage.get('file_view','{}')||{};
+        if(!item || vaultPointMismatch(viewed[hash],item))return;
+        var request={url:data.url.replace('&preload','&play'),hash:data.torrent_hash.toLowerCase(),timeline:hash,item:item};
+        var card=takeHistory(data);
+        var history=card && favorite('history',card,false,Date.now());
+        if(history)request.history=history.value;
+        event.abort();
+        launchInfuse(request,function(){
+            passing=true;
+            try{L.Player.play(data);}finally{passing=false;}
+        });
+    });
+}
 // Lampa writes file_view before it signals a Timeline update. Undo only the
 // matching unconfirmed result, never a later sync or a manual reset.
 function undoPreview(hash,road,before,updated){

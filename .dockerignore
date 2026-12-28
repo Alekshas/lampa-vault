@@ -8,6 +8,8 @@
 !container/profile-owner.js
 !container/bundle.py
 !server/backend.py
+!server/infuse.py
+!server/media_duration.py
 !server/downloads.py
 !server/archives.py
 !server/history.py

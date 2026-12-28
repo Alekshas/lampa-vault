@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 
 import downloads as vault
 import history
-from errors import Issue, check
+import infuse
+from errors import Conflict, Issue, check
 from qbittorrent import resolve_nnm
 
 CLIENT_HEADER = 'X-Lampa-Vault'
@@ -61,6 +62,26 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != 'HEAD':
             self.wfile.write(data)
 
+    def infuse_return(self, token):
+        # A browser opened by Infuse has no Lampa Origin or client header.
+        # The one-use token is its only authority. Never forward the query.
+        check(self.command == 'GET' and self.headers.get('Host') == vault.WEB_HOST
+              and vault.SYNC_ORIGIN and not vault.PREVIEW)
+        check('prefetch' not in (self.headers.get('Purpose','') + self.headers.get('Sec-Purpose','')).lower())
+        try:
+            with vault.LOCK:
+                status = infuse.finish(token, urlsplit(self.path).query)
+        except Conflict:
+            status = 'changed'
+        except (Issue, ValueError, sqlite3.Error):
+            status = 'failed'
+        self.send_response(303)
+        self.send_header('Location', vault.SYNC_ORIGIN + '/?vault_infuse=' + status)
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
     def serve(self):
         path = urlsplit(self.path).path
         if self.command in ('HEAD','GET'):
@@ -70,6 +91,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(dict(vault.service_status(), ok=True, torrserver=vault.TORRSERVER_MODE,
                                        home_sync=bool(vault.SYNC_ORIGIN), password_set=bool(vault.PASSWORD), qbt_authenticated=vault.qbt.auth,
                                        data_mounted=vault.ROOT.is_dir()))
+            callback = infuse.RETURN.fullmatch(path)
+            if callback:
+                return self.infuse_return(callback[1])
             m = vault.PLAY_PATH.fullmatch(path)
             check(m)
             with vault.LOCK:
@@ -97,9 +121,15 @@ class Handler(BaseHTTPRequestHandler):
             check(vault.SYNC_ORIGIN and self.headers.get('Origin')==vault.SYNC_ORIGIN,
                   'Синхронизация для этого адреса не разрешена')
             check(n <= (64 if path=='/_nas/external' else 1048576))
+        if path=='/_nas/infuse':
+            check(vault.SYNC_ORIGIN and self.headers.get('Origin')==vault.SYNC_ORIGIN and n<=16384)
         if path=='/_nas/source':
             check(vault.SYNC_ORIGIN and self.headers.get('Origin')==vault.SYNC_ORIGIN and n<=1048576)
         d = json.loads(self.rfile.read(n))
+        if path=='/_nas/infuse' and isinstance(d,dict):
+            with vault.LOCK:
+                result = infuse.start(d)
+            return self.reply(result)
         if path=='/_nas/external':
             return self.reply(external_events(d))
         if path=='/_nas/sync' and isinstance(d,dict):

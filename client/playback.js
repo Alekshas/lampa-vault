@@ -524,6 +524,59 @@ function replayFlags(t,files,owners){
         return finished(own) || finished(points[identity(task,f)] || {});
     });
 }
+function infuseNotice(){
+    if(!config || config.syncOrigin!==page || preview)return;
+    var status=/^\?vault_infuse=(saved|unchanged|expired|error|changed|failed)$/.exec(location.search);
+    if(!status)return;
+    var messages={
+        saved:'Позиция из Infuse сохранена в Vault',
+        expired:'Сеанс Infuse истёк. Позиция не изменена.',
+        changed:'В Vault уже есть более свежая позиция.',
+        error:'Infuse не смог открыть видео.',
+        failed:'Не удалось сохранить позицию из Infuse.'
+    };
+    try{window.history.replaceState(window.history.state,'',location.pathname+location.hash);}catch(e){}
+    if(messages[status[1]])note(messages[status[1]]);
+}
+function useInfuse(online){
+    return !preview && config && config.syncOrigin===page && L.Platform && L.Platform.is &&
+        L.Platform.is('apple') && L.Storage && L.Storage.field &&
+        L.Storage.field(online?'player_torrent':'player')==='infuse';
+}
+function infuseStream(url,hash){
+    // Keep credentials and arbitrary player query parameters off the NAS.
+    return typeof url==='string' && /^https?:\/\/[^/@?]+\/[^?#]*\?link=[a-f0-9]{40}&index=\d+&(play|preload)$/i.test(url) &&
+        url.toLowerCase().indexOf('?link='+hash.toLowerCase()+'&')>=0;
+}
+function openInfuse(item,owner,file,restart,replay,online,fallback){
+    // Infuse returns only the last URL on exit. Send exactly the selected
+    // file, just like Lampa's own Apple player. Never infer it from position.
+    var p=saved(owner,file);
+    var request={hash:owner.hash,id:file.id,rev:p.rev,url:item.url,restart:!!restart,replay:!!replay};
+    if(online){
+        request.online=online;
+        if(!p.rev && p.time)request.hint=p.time;
+    }
+    launchInfuse(request,fallback);
+}
+function launchInfuse(request,fallback){
+    var current=beginOpening();
+    function failed(){
+        if(!current() || document.hidden)return;
+        note('Открываю без синхронизации с Infuse');
+        fallback();
+    }
+    call('infuse',request,function(result){
+        if(!current() || document.hidden)return;
+        if(!result.ok || typeof result.callback!=='string' || result.callback.indexOf(origin+'/_nas/infuse/')!==0 ||
+           typeof result.position!=='number' || result.position<0 || result.position%1!==0)return failed();
+        var target=encodeURIComponent(result.callback);
+        try{
+            window.location.assign('infuse://x-callback-url/play?url='+encodeURIComponent(request.url)+
+                '&position='+result.position+'&x-success='+target+'&x-error='+target);
+        }catch(e){failed();}
+    },failed);
+}
 function playReady(item,playlist,where,t,files,owners,restart,online,preference){
     openingSeries++;
     var index=playlist.indexOf(item), owner=owners?owners[index]:t;
@@ -569,12 +622,17 @@ function playReady(item,playlist,where,t,files,owners,restart,online,preference)
     if(item.episode!==undefined)launch.episode=item.episode;
     if(item.season!==undefined)launch.season=item.season;
     back(where);
-    activePlay=play;
-    rememberAndroid(play);
-    trace(play,'launch');
     saveSourceChoice(preference);
-    L.Player.play(launch);
-    if(L.Player.playlist)L.Player.playlist(playlist);
+    function standard(){
+        activePlay=play;
+        rememberAndroid(play);
+        trace(play,'launch');
+        L.Player.play(launch);
+        if(L.Player.playlist)L.Player.playlist(playlist);
+    }
+    if(useInfuse(online) && (!online || infuseStream(item.url,owner.hash)))
+        return openInfuse(item,owner,files[index],restart,replays[index],online,standard);
+    standard();
 }
 // qBittorrent and TorrServer use independent file IDs. Only the torrent
 // root may be omitted by one of them. Never guess from the episode number.
