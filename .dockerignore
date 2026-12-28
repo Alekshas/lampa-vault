@@ -23,6 +23,7 @@
 !client/files.js
 !client/downloads.js
 !client/sync.js
+!client/external.js
 !client/styles.css
 !client/vault.js
 !client/vault-menu.js

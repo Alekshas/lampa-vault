@@ -22,6 +22,7 @@ function vaultKnown(d){
 // Only associate a reported position after verifying this exact player item.
 // Never store a stream URL, headers, or the rest of the player payload.
 var recentOnline=Object.create(null), externalTorrent=null;
+var renderedTorrents=typeof WeakMap==='function'?new WeakMap():null;
 function vaultEpisode(season,episode){
     return season>=0 && season<=9999 && season%1===0 && episode>0 && episode<=9999 && episode%1===0;
 }
@@ -59,10 +60,18 @@ function vaultOnlineStart(data,external){
 // Android's playlist has no episode numbers. Lampa sends the full torrent
 // items after Player.play. Join by the same launch and timeline objects only.
 function vaultTorrentEntered(e){
-    if(!e || e.type!=='onenter' || !externalTorrent || !externalTorrent.has(e.element))return;
+    if(!e)return;
+    if(e.type==='render' && renderedTorrents && e.element && e.params && e.params.movie){
+        // Before Android opens the player its trimmed playlist already lacks episode numbers.
+        renderedTorrents.set(e.element,{movie:e.params.movie,items:e.items});
+        return;
+    }
+    if(e.type!=='onenter' || !externalTorrent || !externalTorrent.has(e.element))return;
     externalTorrent=null;
-    var selected=e.element, d=e.params && e.params.movie;
-    if(!vaultLocal() || !vaultKnown(d) || !Array.isArray(e.items))return;
+    vaultMatchPlaylist(e.element,e.params && e.params.movie,e.items);
+}
+function vaultMatchPlaylist(selected,d,items){
+    if(!vaultLocal() || !vaultKnown(d) || !Array.isArray(items))return;
     var playlist=Array.isArray(selected.playlist)?selected.playlist:[selected];
     var unique=Object.create(null);
     playlist.forEach(function(p){
@@ -71,14 +80,21 @@ function vaultTorrentEntered(e){
         unique[hash]=hash in unique?null:p.timeline;
     });
     recentOnline=Object.create(null);
-    e.items.forEach(function(p){
+    items.forEach(function(p){
         if(p && p.torrent_hash===selected.torrent_hash && p.timeline && unique[p.timeline.hash]===p.timeline)
             vaultRememberPoint(p,d);
     });
 }
+function vaultPointMismatch(old,item){
+    return old && (old.profile>0 || old.card && (old.card!==item.card ||
+        old.episode!=null && (old.season!==item.season || old.episode!==item.episode)));
+}
 function vaultOnlinePoint(hash,road){
     var item=recentOnline[hash];
     if(!item || !road || road.profile>0 || !vaultLocal())return road;
+    if(!vaultPointMismatch(road,item))return vaultLinkedPoint(item,road);
+}
+function vaultLinkedPoint(item,road){
     var point={time:road.time,duration:road.duration,percent:road.percent,updated:Date.now(),card:item.card};
     if(item.episode){point.episode=item.episode;point.season=item.season;}
     return point;

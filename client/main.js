@@ -178,6 +178,7 @@ function setup(){
 function boot() {
     L=window.Lampa;jq=window.jQuery || window[String.fromCharCode(36)];
     if(!L || !L.Listener || !jq){if(++triesBoot<300) setTimeout(boot,200);return;}
+    watchAndroidReturn();
     registerHome();
     if(window.appready) setup();
     else L.Listener.follow('app',function(e){if(e.type==='ready') setup();});

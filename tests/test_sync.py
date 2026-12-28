@@ -22,8 +22,8 @@ def main():
         url = 'http://' + host
         db = Path(folder) / 'history.sqlite3'
 
-        def sync(data, origin=client, expected=200):
-            req = Request(url + '/_nas/sync', data=json.dumps(data).encode(), headers={
+        def sync(data, origin=client, expected=200, route='sync'):
+            req = Request(url + '/_nas/' + route, data=json.dumps(data).encode(), headers={
                 'Origin': origin, 'X-Lampa-Vault': '1', 'Content-Type': 'application/json'})
             try:
                 with urlopen(req, timeout=5) as res:
@@ -32,6 +32,9 @@ def main():
             except HTTPError as exc:
                 assert exc.code == expected, exc.code
                 exc.close()
+
+        def external(data, origin=client, expected=200):
+            return sync(data, origin, expected, route='external')
 
         def watch(stamp):
             return dict(key='time:900', at=stamp, value=dict(time=100-stamp, duration=100, percent=100-stamp))
@@ -43,6 +46,29 @@ def main():
                 conn.execute("INSERT INTO progress VALUES(1,'fixture',7,301,1440,21)")
             threading.Thread(target=http.serve_forever, args=(.01,), daemon=True).start()
             try:
+                external({}, url, 400)
+                external(dict(event='launch'), url, 400)
+                with patch.object(b, 'SYNC_ORIGIN', ''):
+                    external({}, expected=400)
+                    external(dict(event='launch'), expected=400)
+                for bad in ([], None, dict(event='unknown'), dict(event=[]),
+                            dict(event='result', url='private'), dict(event='empty', time=45),
+                            dict(event='launch', session=12), dict(event='x'*80)):
+                    external(bad, expected=400)
+                assert external({}) == dict(events=[])
+                names = ['launch','visible','restart','result','saved','empty'] * 4
+                with patch.object(api, 'monotonic', return_value=20):
+                    external(dict(event='empty'))
+                    for event in names:
+                        assert external(dict(event=event)) == dict(ok=True)
+                with patch.object(api, 'monotonic', return_value=3619):
+                    records = external({})['events']
+                    assert [e['event'] for e in records] == names
+                    assert all(set(e)=={'at','event'} and type(e['at']) is int for e in records)
+                    assert external({})['events'] == records
+                with patch.object(api, 'monotonic', return_value=3620):
+                    assert external({}) == dict(events=[])
+                print('PASS private external player diagnostics, bounded snapshot and expiry', flush=True)
                 read = dict(since=0, changes=[])
                 with patch.object(b,'PREVIEW',True):
                     assert not sync(read)['items']

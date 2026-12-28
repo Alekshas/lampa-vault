@@ -35,7 +35,7 @@ const empty=()=>({favorite:{card:[],history:[],like:[],book:[],wath:[]},file_vie
 function device(source,mem=empty(),opts={}){
     const events={},timers=[],pending=[],dom={},notices=[];
     let tick,api;
-    const d={mem,notices,calls:0,requests:[],...opts};
+    const d={mem,notices,calls:0,requests:[],signals:[],...opts};
     const L={
         Menu:{addButton(){}},Activity:{all:()=>[],active:()=>({movie:d.movie})},Controller:{enabled:()=>({name:'content'})},
         Utils:{hash},Player:{listener:{follow(k,f){events[k]=f}}},
@@ -45,11 +45,21 @@ function device(source,mem=empty(),opts={}){
         Timeline:{filename:()=>'file_view',read(){}},Noty:{show(s){notices.push(s)}},
         Account:{Permit:{sync:!!opts.cloud}}
     };
+    if(opts.android)L.Android=d.android={
+        openPlayer(url,data){d.beforeOpen=structuredClone(mem['lv_external_'+server]);return 'native'},
+        timeCall(p){if(d.onTime)d.onTime(p)}
+    };
     class Wire{
         headers={Origin:client};
         open(method,url){this.url=url}
         setRequestHeader(k,v){this.headers[k]=v}
         send(body){
+            if(this.url===server+'/_nas/external'){
+                const event=JSON.parse(body);
+                assert.deepEqual(Object.keys(event),['event']);
+                d.signals.push(event.event);
+                this.status=200;this.responseText='{"ok":true}';return this.onload();
+            }
             if(this.url===server+'/_nas/list'){
                 this.status=200;this.responseText='{"items":[]}';return this.onload();
             }
@@ -98,6 +108,7 @@ function device(source,mem=empty(),opts={}){
         L.Listener.send('state:changed',{target:'favorite',reason:'update',type,card:movie,method:remove?'remove':'add'});
     };
     d.events=events;
+    d.visibility=hidden=>{document.hidden=hidden;dom.visibilitychange.forEach(fn=>fn())};
     d.favorite=L.Favorite;
     d.permit=L.Account.Permit;
     d.api=api;
@@ -242,7 +253,86 @@ async function main(){
     assert.equal(b.mem.file_view[7].time,0);
     console.log('PASS outage, offline restart, reconnect, deletion, lost acknowledgement, retry and explicit zero');
     await externalTorrent(source);
+    await externalRestart(source);
     await longHistory(source);
+}
+
+async function externalRestart(source){
+    const slot='lv_external_'+server, opts={android:true};
+    const movie={...card(809),name:'TV',original_title:'Demo season',number_of_seasons:1};
+    const files=Array.from({length:80},(_,i)=>({episode:i+1,season:1,torrent_hash:'a'.repeat(40),
+        title:'private',url:'private',timeline:{hash:hash('1'+(i+1)+movie.original_title)}}));
+    const file=files[75], id=file.timeline.hash, next=files[76].timeline.hash;
+    file.playlist=files.map(({timeline,url})=>({timeline,url}));
+    function launch(tv){
+        tv.events.torrent_file({type:'render',element:file,params:{movie},items:files});
+        assert.equal(tv.android.openPlayer('private',file),'native');
+        const checkpoint=tv.beforeOpen;
+        assert.equal(checkpoint.items[id].episode,76);
+        assert.equal(checkpoint.items[next].episode,77);
+        assert.ok(Object.keys(checkpoint.items).length<=64);
+        assert(!JSON.stringify(checkpoint).includes('private'));
+        tv.events.external(file);
+        tv.events.torrent_file({type:'onenter',element:file,params:{movie},items:files});
+    }
+    const point=(time,hash=id)=>({hash,time,duration:1200,percent:time/12});
+    let tv=device(source,empty(),opts);
+    await tv.drain();launch(tv);
+    const idle=structuredClone(tv.mem);
+    let restarted=device(source,structuredClone(idle),opts);
+    await restarted.drain();
+    assert.deepEqual(restarted.signals,['restart','empty']);
+    assert(!restarted.mem.file_view[id]);
+    restarted.android.timeCall(point(60));
+    restarted.android.timeCall(point(120));
+    await restarted.drain();
+    assert.equal(restarted.mem.file_view[id].time,60);
+    assert.equal(restarted.mem.file_view[id].episode,76);
+    assert.deepEqual(restarted.signals.slice(-2),['result','saved']);
+    const fresh=device(source);
+    await fresh.drain();
+    assert.equal(fresh.mem.file_view[id].card,'tv_809');
+    assert.equal(fresh.mem.file_view[id].time,60);
+    const expired=structuredClone(idle);
+    expired[slot].at-=13*3600000;
+    for(const [mem,config] of [[expired,opts],[structuredClone(idle),{...opts,cloud:true}]]){
+        const stale=device(source,mem,config);
+        stale.android.timeCall(point(132));
+        await stale.drain();
+        assert(!stale.signals.includes('result'));
+    }
+    await later();
+    tv=device(source,structuredClone(fresh.mem),opts);await tv.drain();launch(tv);
+    // Lampa updates an existing road in place, keeping its old sync date.
+    Object.assign(tv.mem.file_view[id],point(144));
+    const silent=device(source,tv.mem,opts);
+    await silent.drain();
+    assert.equal(silent.mem.file_view[id].time,144);
+    assert(silent.signals.includes('saved'));
+    await later();launch(silent);
+    const lost=structuredClone(silent.mem);
+    await later();
+    // Another device seeks after launch. A late result must not overwrite it.
+    const rewind={...point(24),card:'tv_809',season:1,episode:76};
+    fresh.events['state:changed']({target:'timeline',reason:'update',data:{hash:id,road:rewind}});
+    await fresh.drain();
+    const race=device(source,lost,opts);
+    race.android.timeCall(point(240));
+    await race.drain();await fresh.poll();
+    assert.equal(fresh.mem.file_view[id].time,24);
+    assert.equal(race.mem.file_view[id].time,24);
+    assert(!race.signals.includes('saved'));
+    const regular=device(source,empty(),opts);await regular.drain();launch(regular);
+    regular.visibility(true);
+    regular.onTime=p=>regular.events['state:changed']({target:'timeline',reason:'update',data:{hash:p.hash,road:p}});
+    regular.android.timeCall(point(84,next));regular.visibility(false);
+    await regular.drain();
+    assert.equal(regular.mem.file_view[next].episode,77);
+    assert.equal(regular.requests.flatMap(r=>r.changes).filter(c=>c.key==='time:'+next).length,1);
+    assert(regular.signals.includes('visible'));
+    assert.equal(regular.api.vaultOnlinePoint(id,{...rewind,card:'tv_810'}),undefined);
+    assert.equal(regular.api.vaultOnlinePoint(id,{...rewind,episode:77}),undefined);
+    console.log('PASS Android before launch, restart with and without result, silent local change, duplicate, TTL and newer edit');
 }
 
 async function longHistory(source){

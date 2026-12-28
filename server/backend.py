@@ -2,7 +2,9 @@
 import json
 import sqlite3
 import threading
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from time import monotonic, time_ns
 from urllib.parse import urlsplit
 
 import downloads as vault
@@ -11,6 +13,24 @@ from errors import Issue, check
 from qbittorrent import resolve_nnm
 
 CLIENT_HEADER = 'X-Lampa-Vault'
+EXTERNAL_EVENTS = deque(maxlen=24)
+EXTERNAL_LOCK = threading.Lock()
+
+
+def external_events(data):
+    """Keep only recent player lifecycle signals. An empty object reads the snapshot."""
+    check(isinstance(data, dict))
+    if data:
+        check(set(data) == {'event'} and data['event'] in
+              ('launch', 'visible', 'restart', 'result', 'saved', 'empty', 'unmatched'))
+    with EXTERNAL_LOCK:
+        now = monotonic()
+        while EXTERNAL_EVENTS and now - EXTERNAL_EVENTS[0][0] >= 3600:
+            EXTERNAL_EVENTS.popleft()
+        if data:
+            EXTERNAL_EVENTS.append((now, time_ns() // 1_000_000, data['event']))
+            return dict(ok=True)
+        return dict(events=[dict(at=at, event=name) for _, at, name in EXTERNAL_EVENTS])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -67,15 +87,19 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get('Host','')
         check(host == vault.WEB_HOST and
               self.headers.get('Origin') in vault.ORIGINS, 'Адрес Lampa не разрешён на сервере 2.0')
+        home = path in ('/_nas/sync', '/_nas/external')
         check(not vault.PREVIEW or path in {'/_nas/'+r for r in vault.PREVIEW_ROUTES}
-              or (path=='/_nas/sync' and vault.SYNC_ORIGIN),
+              or (home and vault.SYNC_ORIGIN),
               'Изменения загрузок отключены.')
         n = int(self.headers.get('Content-Length','0'))
         check(0 < n <= 12000000)
-        if path=='/_nas/sync':
-            check(vault.SYNC_ORIGIN and self.headers.get('Origin')==vault.SYNC_ORIGIN and n<=1048576,
+        if home:
+            check(vault.SYNC_ORIGIN and self.headers.get('Origin')==vault.SYNC_ORIGIN,
                   'Синхронизация для этого адреса не разрешена')
+            check(n <= (64 if path=='/_nas/external' else 1048576))
         d = json.loads(self.rfile.read(n))
+        if path=='/_nas/external':
+            return self.reply(external_events(d))
         if path=='/_nas/sync' and isinstance(d,dict):
             # SQLite serializes writers. No need to queue behind a slow torrent client.
             return self.reply(history.home_sync(vault.DB, d))

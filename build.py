@@ -18,7 +18,7 @@ RUNTIME=('VERSION','container/start.py','container/gateway.py','container/nginx.
          'server/zidoo.py','server/qbittorrent.py','server/settings.py','server/errors.py','container/profile-owner.js')
 PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.js','client/library.js',
                 'client/calendar.js','client/episodes.js','client/playback.js','client/files.js',
-                'client/downloads.js','client/sync.js','client/styles.css',
+                'client/downloads.js','client/sync.js','client/external.js','client/styles.css',
                 'client/vault.js','client/vault-menu.js','client/vault-grid.js',
                 'client/vault-menu.css','client/vault-grid.css','client/file-ui.css')
 TESTS=('test.py','test_archives.py','test_qbt_url.py','test_history_start.py','test_main.py','test_chain.py','test_sync.py','test_split.py','smoke.py',

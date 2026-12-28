@@ -189,7 +189,14 @@ function homeSync(){
                 try{merge(res.items,sent);}
                 catch(e){failed();return;}
                 finally{merging=false;}
-                batch.forEach(function(item){if(out[item.key]===item)delete out[item.key];});
+                batch.forEach(function(item){
+                    if(out[item.key]===item)delete out[item.key];
+                    if(item.external && res.items.some(function(row){
+                        return row[0]===item.key && row[1] && row[1].card===item.value.card &&
+                            row[1].episode===item.value.episode && row[1].season===item.value.season &&
+                            samePoint(row[1],item.value);
+                    }))diagnostic('external',{event:'saved'});
+                });
                 var dirty=!state.imported || batch.length || cursor!==res.since || !state.restored;
                 cursor=res.since;
                 state.imported=true;
@@ -201,17 +208,29 @@ function homeSync(){
             else refreshRows();
         },failed);
     }
-    L.Listener.follow('state:changed',function(e){
-        if(merging || applying || e.reason!=='update' || !local())return;
-        var item;
-        if(e.target==='timeline' && e.data)item=timeline(e.data.hash,vaultOnlinePoint(e.data.hash,e.data.road),stamp());
-        if(e.target==='favorite')item=favorite(e.type,e.card,e.method==='remove',stamp());
+    function enqueue(item){
         if(!item)return;
         // Rewatching A after B in one batch must leave A first in History.
         delete out[item.key];
         out[item.key]=item;
         persist();
         if(!warned)schedule(350);
+        return true;
+    }
+    externalReturn=externalPlayer(stamp,function(hash,road,at){
+        var item=timeline(hash,road,at);
+        if(!item || out[item.key])return;
+        item.external=true;
+        return enqueue(item);
+    });
+    L.Listener.follow('state:changed',function(e){
+        if(merging || applying || e.reason!=='update' || !local())return;
+        if(e.target==='timeline' && e.data){
+            var hash=e.data.hash, item=timeline(hash,vaultOnlinePoint(hash,e.data.road),stamp());
+            if(item && externalReturn && externalReturn.entry(hash) && item.value.card)item.external=true;
+            if(enqueue(item) && item.external)externalReturn.consumed(hash);
+        }
+        if(e.target==='favorite')enqueue(favorite(e.type,e.card,e.method==='remove',stamp()));
     });
     document.addEventListener('visibilitychange',function(){
         if(!document.hidden || Object.keys(out).length)poll();

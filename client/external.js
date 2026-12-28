@@ -1,0 +1,142 @@
+// Ordinary Lampa torrents use Timeline, not Vault's per-file /progress queue.
+// Android can deliver a result before appready, after Lampa has lost the original
+// callback. Keep only the numeric result until the local profile is ready.
+var pendingAndroid=[], externalReturn;
+function watchAndroidReturn(){
+    if(!config || config.syncOrigin!==page || !L.Android || typeof L.Android.timeCall!=='function')return;
+    var original=L.Android.timeCall;
+    try{
+        L.Android.timeCall=function(p){
+            var value=original.apply(this,arguments);
+            if(p && p.hash){
+                if(externalReturn)externalReturn.result(p);
+                else if(!installed && pendingAndroid.length<64 && /^\d{1,14}$/.test(p.hash)){
+                    pendingAndroid.push({hash:String(p.hash),time:Number(p.time),
+                        duration:Number(p.duration),percent:Number(p.percent)});
+                }
+            }
+            return value;
+        };
+    }catch(e){ /* Read-only platform bridge. The normal Timeline listener remains active. */ }
+}
+function externalPlayer(stamp,savePoint){
+    if(!L.Android || typeof L.Android.openPlayer!=='function')return;
+    var slot='lv_external_'+origin, original=L.Android.openPlayer;
+    var session, hidden=false, waiting=false;
+    function report(event){
+        if(vaultLocal())diagnostic('external',{event:event});
+    }
+    function store(value){
+        session=value;
+        try{L.Storage.set(slot,value||null,true);}catch(e){}
+    }
+    function valid(){
+        return session && vaultLocal() && session.at>0 && session.at<=stamp()+60000 &&
+            stamp()-session.at<12*3600000 && (!session.until || stamp()<session.until) &&
+            session.items && typeof session.items==='object';
+    }
+    function start(data){
+        if(session)store(null);
+        hidden=waiting=false;
+        if(!data || !data.torrent_hash || !vaultLocal())return;
+        if(!data.timeline){report('unmatched');return;}
+        var hash=String(data.timeline.hash);
+        if(activePlay && activePlay.byHash && hash in activePlay.byHash)return;
+        vaultOnlineStart(data,true);
+        var rendered=renderedTorrents && renderedTorrents.get(data);
+        if(rendered)vaultMatchPlaylist(data,rendered.movie,rendered.items);
+        var selected=recentOnline[hash];
+        if(!selected){report('unmatched');return;}
+        var items=Object.create(null), viewed=L.Storage.get('file_view','{}')||{};
+        // Bound storage even for multi-year torrents. Always include the selected file.
+        var hashes=[hash], playlist=Array.isArray(data.playlist)?data.playlist:[];
+        var first=playlist.findIndex(function(p){return p && p.timeline && String(p.timeline.hash)===hash;});
+        for(var i=1;i<playlist.length && hashes.length<64;i++){
+            var p=playlist[(first+i)%playlist.length];
+            var id=p && p.timeline && String(p.timeline.hash);
+            if(id && id!==hash && recentOnline[id])hashes.push(id);
+        }
+        hashes.forEach(function(id){
+            var item=recentOnline[id], old=viewed[id]||{};
+            if(!/^[1-9]\d{0,13}$/.test(id) || vaultPointMismatch(old,item))return;
+            items[id]={card:item.card,season:item.season,episode:item.episode,
+                updated:old.updated||0,before:normalized(old.percent,old.time,old.duration)};
+        });
+        if(!items[hash]){report('unmatched');return;}
+        store({at:stamp(),items:items});
+        waiting=true;
+        report('launch');
+    }
+    function entry(hash){
+        if(!valid() || !/^[1-9]\d{0,13}$/.test(hash))return;
+        var e=session.items[hash];
+        if(!e || !e.before || !/^(movie|tv)_[1-9]\d{0,13}$/.test(e.card))return;
+        if(e.card.indexOf('tv_')===0 && (e.season==null || !vaultEpisode(e.season,e.episode)))return;
+        if(activePlay && activePlay.byHash && hash in activePlay.byHash)return;
+        return e;
+    }
+    function consumed(hash){
+        if(!entry(hash))return;
+        waiting=false;
+        delete session.items[hash];
+        // Android can report several episodes in one batch. Do not retain an
+        // unfinished playlist for the next unrelated visit to the app.
+        session.until=stamp()+60000;
+        store(Object.keys(session.items).length?session:null);
+        report('result');
+    }
+    function recover(hash,road,silent){
+        var item=entry(hash);
+        if(!item || !road || road.received || vaultPointMismatch(road,item))return;
+        var local=silent?road:(L.Storage.get('file_view','{}')||{})[hash];
+        if(vaultPointMismatch(local,item) || local && local.updated && local.updated!==item.updated)return;
+        if(!(road.time>0 && road.duration>0 && road.time<=road.duration && road.duration<=604800))return;
+        var point=normalized(road.percent,road.time,road.duration);
+        if(silent && samePoint(point,item.before))return;
+        // The launch date, not the restart date, fences off newer edits on another device.
+        if(savePoint(hash,vaultLinkedPoint(item,point),session.at))consumed(hash);
+    }
+    function result(p){
+        // A live timeCall fires state:changed synchronously and consumes its item.
+        if(p && entry(p.hash))recover(String(p.hash),p,false);
+    }
+    function inspect(event){
+        if(!valid())return;
+        var current=session;
+        if(!current.until){
+            current.until=stamp()+60000;
+            store(current);
+        }
+        if(event)report(event);
+        function scan(){
+            if(current!==session || !valid())return;
+            var viewed=L.Storage.get('file_view','{}')||{};
+            Object.keys(current.items).forEach(function(hash){recover(hash,viewed[hash],true);});
+        }
+        scan();
+        setTimeout(function(){
+            if(current!==session || document.hidden || !valid())return;
+            scan();
+            if(waiting)report('empty');
+        },1600);
+    }
+    try{
+        L.Android.openPlayer=function(url,data){
+            try{start(data);}catch(e){store(null);}
+            return original.apply(this,arguments);
+        };
+    }catch(e){return;}
+    document.addEventListener('visibilitychange',function(){
+        if(document.hidden){hidden=!!session;return;}
+        if(hidden){hidden=false;inspect('visible');}
+    });
+    try{session=L.Storage.get(slot,'{}');}catch(e){}
+    if(valid()){
+        waiting=true;
+        report('restart');
+        pendingAndroid.forEach(result);
+        if(session)inspect();
+    }else if(session && session.at)store(null);
+    pendingAndroid=[];
+    return {result:result,consumed:consumed,entry:entry};
+}
