@@ -214,7 +214,7 @@ function withCalendar(groups,key){
 function findRelease(key,active,leave){
     var m=active && (active.movie || active.card);
     if(movieKey(m)!==key)try{m=L.Storage.get(cardSlot(key),'{}').data;}catch(e){}
-    if(movieKey(m)!==key || !(m.title || m.name) || !L.Activity.push)return note('Откройте карточку сериала для поиска');
+    if(movieKey(m)!==key || !(m.title || m.name) || !L.Activity.push)return note('Откройте карточку для поиска');
     var title=m.title || m.name, original=m.original_title || m.original_name || title;
     leave();
     // Keep the full title and original card: listings often contain a complete season.

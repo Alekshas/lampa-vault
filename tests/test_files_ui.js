@@ -22,6 +22,11 @@ const file=(id,name)=>({id,name,video:true,priority:1,archived:true,online:true,
 const source={hash,key,name:'Release',state:'archived',archived:true,restorable:true,
     files:[file(0,'S02E03.mkv'),file(1,'S02E04.mkv')],
     history:{0:{rev:1,percent:100,duration:1440},1:{rev:2,percent:51,time:728,duration:1440}}};
+// The default season returned by Lampa cannot override manual or explicit numbering.
+for (const name of ['Episode 3.mkv','S02E03.mkv']){
+    const series={...source,season:2,files:[{...file(0,name),season:1,episode:3}]};
+    assert.equal(api.seasonGroups([series])[0].number,2);
+}
 source.watch=api.summary(source,true);
 const point=api.continuation([source]);
 assert.equal(point.id,1);
@@ -79,4 +84,27 @@ api.restoreFile(source,source.files[1],'content');
 assert.deepEqual(events.splice(0).map(e=>e.route),['add','files','discard']);
 api.restoreFile(partial,partial.files[1],'content');
 assert.deepEqual(events.splice(0),[{route:'choose',...selection,selection:undefined}]);
+// Only a TorrServer-only archive may acquire a new local file index.
+const torrent={...source,torrserverArchive:true};
+metadata.files=[{...identity,id:7,name:'Series/'+identity.name,video:true}];
+api.restoreFile(source,source.files[1],'content');
+assert.deepEqual(events.splice(0).map(e=>e.route),['add','files','discard']);
+api.restoreFile(torrent,torrent.files[1],'content');
+assert.deepEqual(events.splice(0),[add,{route:'files',hash,selection:'fixture'},{route:'choose',...selection,ids:[7]}]);
+metadata.files.push({...identity,video:true});
+api.restoreFile(torrent,torrent.files[1],'content');
+assert.deepEqual(events.splice(0).map(e=>e.route),['add','files','discard']);
+
+// Exact file links beat filename inference. Preferences are per episode,
+// never a blanket preference for all files in the latest release.
+const links={...source,history:{},files:source.files.map((f,i)=>({...f,name:'Clip'+i+'.mkv',
+    season:2,episode:3+i,lastUsed:[3,1][i]}))};
+const second={...source,hash:'f'.repeat(40),files:source.files.map(f=>({...f,lastUsed:2}))};
+const picks=()=>api.seasonGroups([second,links])[0].items.map(it=>it.best.t.hash);
+assert.deepEqual(Array.from(picks()),[links.hash,second.hash]);
+assert.equal(api.watchTracks(links)[0].episode,3);
+assert.equal(api.watchTracks(links)[0].lastUsed,3);
+links.files[0].online=false;
+assert.equal(picks()[0],second.hash);
+assert.equal(api.seasonGroups([second,partial])[0].items[0].best.t,partial);
 console.log('Saved sources, partial restore, exact selection, cancellation and grouped file rows OK');

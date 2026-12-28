@@ -438,14 +438,15 @@ function playReady(item,playlist,where,t,files,owners,restart,online){
 }
 // qBittorrent and TorrServer use independent file IDs. Only the torrent
 // root may be omitted by one of them. Never guess from the episode number.
-function torrentFile(f,stats){
+function sameTorrentPath(name,otherName){
     function path(name){return String(name||'').replace(/\\/g,'/').replace(/^\/+/, '');}
-    var local=path(f.name);
+    var local=path(name), other=path(otherName);
     function withoutRoot(s){return s.slice(s.indexOf('/')+1);}
+    return other===local || withoutRoot(other)===local || withoutRoot(local)===other;
+}
+function torrentFile(f,stats){
     var found=stats.filter(function(entry){
-        if(!entry || entry.length!==f.size || typeof entry.path!=='string')return false;
-        var other=path(entry.path);
-        return other===local || withoutRoot(other)===local || withoutRoot(local)===other;
+        return entry && entry.length===f.size && typeof entry.path==='string' && sameTorrentPath(f.name,entry.path);
     });
     if(found.length!==1)return;
     var id=found[0].id;

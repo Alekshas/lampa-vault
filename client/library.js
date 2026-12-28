@@ -105,7 +105,7 @@ function call(route, data, ok, fail) {
         try { res=JSON.parse(x.responseText); }
         catch(e) { error('Нет ответа от '+pluginName+'. Проверьте контейнеры.'); return; }
         if(x.status!==200 || res.error) return error(res.error || 'Ошибка NAS');
-        if(reading && /^(add|choose|discard|resume|delete|progress|season)$/.test(route))reading.dirty=true;
+        if(reading && /^(add|choose|discard|cancel|resume|delete|progress|season)$/.test(route))reading.dirty=true;
         ok(res);
     };
     x.onerror=x.ontimeout=function(){error('Нет соединения с '+pluginName);};
@@ -154,12 +154,17 @@ function resumeDownload(t,done,fail){
         done();
     },fail);
 }
-function statLine(t) {return state(t)+' · '+(downloadedSize([t]) || bytes(t.size));}
+function statLine(t) {return awaitingMetadata(t)?state(t):state(t)+' · '+(downloadedSize([t]) || bytes(t.size));}
 function etaLabel(seconds){
     if(!(seconds>0 && seconds<8640000))return '';
     if(seconds<60)return 'меньше минуты';
     var minutes=Math.ceil(seconds/60), hours=Math.floor(minutes/60);
     return '≈ '+(hours?hours+' ч':'')+(hours && minutes%60?' ':'')+(minutes%60?minutes%60+' мин':'');
+}
+function awaitingMetadata(t){return /^(forcedMetaDL|metaDL)$/.test(t.state);}
+function metadataStatus(t,compact){
+    if(t.noPeers && t.addedOn>0 && Date.now()-t.addedOn*1000>=120000)return 'Нет участников';
+    return compact?'Получаю список':'Получаю список файлов';
 }
 // Keep transfer state independent of the copy for a poster, release or file.
 function transfer(t){
@@ -168,7 +173,7 @@ function transfer(t){
     if(/^checking/.test(t.state))return {kind:'checking',label:'Проверка файлов'};
     if(t.state==='moving')return {kind:'moving',label:'Перемещение'};
     if(t.state==='allocating')return {kind:'allocating',label:'Выделение места'};
-    if(/^(forcedMetaDL|metaDL)$/.test(t.state))return {kind:'metadata',label:'Получаю список файлов'};
+    if(awaitingMetadata(t))return {kind:'metadata',label:metadataStatus(t)};
     if(t.selectionStuck)return {kind:'stuck',label:'Докачка не началась'};
     if(t.progress===1)return {kind:'ready',label:'Скачано'};
     if(/^(stopped|paused)/.test(t.state))return {kind:'paused',label:'Пауза'};
@@ -800,13 +805,16 @@ function cardActions(key,rows){
         state.hint=resume.date?airLabel(resume.date):'Сезон '+resume.season;
         return state;
     }
-    if(!preview && !t.archived && key.indexOf('ln-movie-')===0 && rows.length===1 && t.total===1 &&
-        !t.moreVideos && !problem(t) && (t.ready===1 || t.progress<1)){
-        state={film:t.hash,waiting:!t.ready};
-        if(state.waiting)state.title=shortStatus(rows);
-        else state.title=t.watch && t.watch.count?'Смотреть заново':'Смотреть';
+    if(!preview && !t.archived && key.indexOf('ln-movie-')===0 && rows.length===1 &&
+        !t.moreVideos && !problem(t) && (awaitingMetadata(t) || t.total===1 && (t.ready===1 || t.progress<1))){
+        if(!t.ready){
+            var label=awaitingMetadata(t)?metadataStatus(t,true):shortStatus(rows);
+            if(t.speed>0 && transfer(t).kind==='active')label=pct(t.progress)+' · '+volume(t.speed)+'/с';
+            return {waiting:true,title:label};
+        }
+        state={film:t.hash,title:t.watch && t.watch.count?'Смотреть заново':'Смотреть'};
     }
-    if(resume && !state.waiting){
+    if(resume){
         state.title='Продолжить';
         state.resume=resume;
         state.hint=displayPosition(resume.label);
@@ -861,7 +869,7 @@ function updateButton(node){
     function openDisk(){openFiles(key,L.Controller.enabled().name,true);}
     function launch(restart){
         var current=cardActions(key,fileMatches(key)), target=current.resume, where=L.Controller.enabled().name;
-        if(current.waiting)return note(current.title);
+        if(current.waiting)return openDisk();
         if(current.film)return details(current.film,where,key,false,true,undefined,restart);
         if(current.next){
             if(restart)return;

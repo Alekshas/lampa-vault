@@ -157,7 +157,7 @@ function vaultLong(node,d,context){
         restore();
         context.native();
     }});
-    if(context.downloads===true && local.length && !preview)rows.push({title:'Удалить файлы',danger:true,icon:vaultIcons.trash,
+    if(context.downloads===true && local.length && !preview && !local.some(awaitingMetadata))rows.push({title:'Удалить файлы',danger:true,icon:vaultIcons.trash,
         subtitle:downloadedSize(local).replace(/\./g,',')||'Размер неизвестен',
         run:function(){if(!context.dead)removeCard(node,{lnGroup:key,title:title},context);}});
     if(!rows.length)return;

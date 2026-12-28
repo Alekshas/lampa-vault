@@ -601,6 +601,15 @@ assert.equal(actions(movie.key,[movie]).disk,undefined);
 assert.equal(actions(movie.key,[movie]).film,hash);
 assert.equal(actions(movie.key,[{...movie,watch:{count:1}}]).title,'Смотреть заново');
 assert.equal(actions(movie.key,[{...movie,ready:0,progress:.64}]).title,'Загрузка · 64%');
+const loading={...movie,progress:.43,ready:0,state:'downloading',speed:5.2*1024**2};
+assert.match(actions(movie.key,[loading]).title,/^43% · 5,2\sМБ\/с$/);
+const empty={...loading,state:'metaDL',progress:0,total:undefined,noPeers:true,addedOn:Math.floor(Date.now()/1000)-121};
+assert.equal(actions(movie.key,[empty]).title,'Нет участников');
+assert.equal(actions(movie.key,[empty]).waiting,true);
+assert.equal(actions(movie.key,[empty]).film,undefined);
+assert.equal(actions(movie.key,[empty]).disk,undefined);
+assert.equal(testApi.releaseStatus({...empty,noPeers:false}),'Получаю список файлов');
+assert.equal(testApi.releaseStatus({...empty,addedOn:0}),'Получаю список файлов');
 for(const rows of [[movie,movie],[{...movie,moreVideos:true}],[{...movie,state:'error'}],[{...movie,total:2}]]){
     assert.equal(actions(movie.key,rows).disk,'Файлы');
     assert.equal(actions(movie.key,rows).film,undefined);
@@ -875,7 +884,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     const b=part('b',['S03E01.mkv','S03E02.mkv']);
     const cinema=part('c',['Film.mkv']);cinema.key='ln-movie-987';
     const sample=[a,b,cinema].map(x=>({...x,progress:1,size:900,state:'stalledUP'}));
-    const discarded=[];
+    const discarded=[],cancelled=[];
     let delayedFiles,holdFiles=false,onlineRequests=[],onlineSave;
     let instance='first',deadline,aborted=0,smbRequest,allowSmb=false,now=Date.now();
     class Req{
@@ -902,6 +911,9 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
                 smbRequest=d;data={ok:true};
             }
             if(this.url.endsWith('/discard')){discarded.push(d);data={ok:true};}
+            if(this.url.endsWith('/cancel')){
+                cancelled.push(d);sample.splice(sample.indexOf(data),1);data={ok:true};
+            }
             if(this.url.endsWith('/playback'))data={ok:true};
             if(this.url.endsWith('/review')){
                 assert.equal(d.hashes.length,1);reviewHash=d.hashes[0];
@@ -977,17 +989,46 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     assert.equal(tile(),'Серия 1');focus.handlers['hover:long']();assert.equal(mode(),'episodes');
     assert.equal(drawerOpts.rows[0].title,'Смотреть');
     drawerOpts.cancel();assert.equal(mode(),'episodes');controller.back();assert.ok(root.removed);
-    const film=sample[2], file=film.files[0];film.progress=.08;file.progress=.098;file.url='';
-    open(cinema.key,'content',null,null,true);assert.equal(mode(),'film');
+    const film=sample[2], file=film.files[0];
+    const pendingMovie={...film,files:[],state:'metaDL',addedOn:Math.floor(now/1000)-119,progress:0,size:0,noPeers:true};
+    sample[2]=pendingMovie;
+    open(cinema.key,'content');assert.equal(mode(),'film');
+    assert.equal(tile(),'Найти другую раздачу');
+    const transferLabel=()=>root.find('.ln-header span').text();
+    assert.equal(transferLabel(),'Получаю список файлов');
+    now+=2000;timer();assert.equal(transferLabel(),'Нет участников');
+    pendingMovie.noPeers=false;timer();assert.equal(transferLabel(),'Получаю список файлов');
+    controller.down();assert.equal(tile(),'Отменить загрузку');press();
+    assert.equal(focus.text(),'Отмена');controller.right();
+    const staleCancel=focus;
+    controller.back();staleCancel.handlers['hover:enter']();assert.equal(cancelled.length,0);
+    press();controller.right();askBox.hidden=true;press();assert.equal(cancelled.length,0);
+    press();controller.right();press();
+    assert.deepEqual(cancelled,[{hash:film.hash,key:film.key,addedOn:pendingMovie.addedOn,confirm:true}]);
+    assert.ok(root.removed);assert.equal(removed,false);
+    sample[2]={...pendingMovie,size:100};l.reload();
+    open(cinema.key,'content');assert.equal(grid().items.length,1);
+    let filmSearch;l.Activity.push=o=>filmSearch=o;
+    controller.back();
+    active={component:'full',movie:{id:987,title:'Film'}};
+    open(cinema.key,'content');press();
+    assert.equal(filmSearch.component,'torrents');assert.equal(filmSearch.search,'Film');
+    assert.equal(cancelled.length,1);delete l.Activity.push;active={component:'full'};
+    Object.assign(film,{progress:.08,state:'downloading',speed:5.2*1024**2,eta:719});
+    file.progress=.098;file.url='';
+    sample[2]=pendingMovie;l.reload();
+    open(cinema.key,'content',null,null,true);controller.down();
+    assert.equal(tile(),'Отменить загрузку');
+    sample[2]=film;timer();
+    assert.equal(mode(),'film');assert.equal(tile(),'Найти другую раздачу');
+    assert.equal(cancelled.length,1);
     assert.equal(root.attr('data-view'),'film');
     const tab=shiftKey=>root.handlers.keydown({key:'Tab',shiftKey,preventDefault(){},stopPropagation(){}});
     tab(true);assert.equal(tile(),'Удалить раздачу');
-    tab(false);assert.equal(tile(),'Загрузка · 9%');
-    controller.up();assert.equal(tile(),'Загрузка · 9%');
-    assert.equal(tile(),'Загрузка · 9%');assert.equal(grid().items.length,2);
-    assert.equal(root.find('.ln-foot').text(),'Film.mkv');
-    assert.equal(focus.find('em').text(),'');
-    assert.equal(focus.find('small').text(),'100 Б');
+    tab(false);assert.equal(tile(),'Найти другую раздачу');
+    controller.up();assert.equal(tile(),'Найти другую раздачу');
+    assert.match(transferLabel(),/^8% · 5,2\sМБ\/с · ≈ 12 мин$/);
+    assert.equal(grid().items.length,2);
     controller.down();assert.equal(tile(),'Удалить раздачу');press();
     assert.equal(focus.text(),'Отмена');assert.equal(reviewHash,cinema.hash);
     assert.doesNotMatch(askBox.find('small').text(),/%/);
@@ -996,7 +1037,11 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     controller.right();assert.equal(focus.text(),'Удалить файлы');const stale=focus;
     controller.left();press();assert.ok(askBox.removed);assert.equal(tile(),'Удалить раздачу');
     stale.handlers['hover:enter']();assert.equal(removed,false);
-    timer();controller.up();assert.equal(tile(),'Загрузка · 27%');
+    timer();controller.up();assert.match(transferLabel(),/^22%/);
+    l.Torserver={url:()=>'http://test.invalid/ts',hash(){},files(){},stream(){}};
+    file.online=true;timer();assert.equal(tile(),'Смотреть через TorrServer');
+    press();assert.equal(focus.text(),'Да');controller.back();assert.equal(onlineRequests.length,0);
+    delete l.Torserver;file.online=false;
     file.progress=1;file.url='/ready.mkv';film.progress=1;timer();assert.equal(tile(),'▶ Смотреть');
     controller.back();assert.ok(root.removed);assert.equal(removed,false);assert.equal(menuCount,0);
     const another={...film,hash:'d'.repeat(40),name:'Alt'};
@@ -1089,6 +1134,57 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
         finish([match]);
         assert.equal(launches.length,5);assert.match(launches[4].url,/index=8&play$/);
         assert.equal(launches[4].timeline.time,760);
+        // A saved episode opens actions on OK. Holding OK plays that exact
+        // file immediately, without starting a download or changing priority.
+        Object.assign(file,{archived:true,priority:0,progress:0,lastUsed:200});
+        open(tv,'content',null,ref);press();
+        assert.equal(drawerOpts.rows[0].title,'Продолжить');
+        assert.ok(drawerOpts.rows.some(o=>o.title==='Скачать'));
+        assert.ok(!drawerOpts.rows.some(o=>o.title==='Другой источник'));
+        assert.equal(launches.length,5);drawerOpts.cancel();
+        focus.handlers['hover:long']();finish([match]);
+        assert.equal(launches.length,6);assert.equal(launches[5].timeline.time,760);
+        const remote={...part('f',['S01E02.mkv']),name:'Backup',archived:true,restorable:true};
+        Object.assign(remote.files[0],{url:'',online:true,archived:true,lastUsed:100});
+        sample.push(remote);l.reload();
+        open(tv,'content',null,ref);focus.handlers['hover:long']();finish([{...match,length:99}]);
+        const alt=drawerOpts.rows[drawerOpts.focus];
+        assert.equal(alt.title,'Другой источник');assert.equal(launches.length,6);
+        alt.run((choices,i,previous)=>{
+            assert.equal(choices.length,1);assert.equal(choices[0].title,'Backup');
+            previous((opts,j)=>assert.equal(opts[j],alt));
+        },drawerOpts.focus);
+        drawerOpts.cancel();controller.back();
+        // The film archive likewise exposes the menu and the direct hold.
+        remote.key='ln-movie-512';remote.files[0].name='Film.mkv';l.reload();
+        open(remote.key,'content');assert.equal(mode(),'archive');press();
+        assert.equal(drawerOpts.rows[0].title,'Смотреть');
+        assert.ok(drawerOpts.rows.some(o=>o.title==='Скачать'));
+        drawerOpts.cancel();
+        l.Torserver.hash=(o,ok)=>ok({hash:remote.hash});
+        focus.handlers['hover:long']();finish([{...match,path:'Film.mkv'}]);
+        assert.equal(launches.at(-1).torrent_hash,remote.hash);
+        assert.equal(launches.at(-1).episode,undefined);
+        // Existing movie time is a launch hint only for a unique imported
+        // video and must never undo a manual Vault reset, even mid-request.
+        remote.torrserverArchive=true;
+        seasonCache.file_view={point:{card:'movie_512',time:371,duration:2100,percent:18}};
+        open(remote.key,'content');press();
+        assert.equal(drawerOpts.rows[0].title,'Продолжить');
+        assert.equal(drawerOpts.rows[0].subtitle,'06:11');
+        drawerOpts.rows[0].run();finish([{...match,path:'Film.mkv'}]);
+        assert.equal(launches.at(-1).timeline.time,371);
+        assert.deepEqual(remote.history,{});
+        open(remote.key,'content');press();
+        drawerOpts.rows.find(o=>o.title==='Начать сначала').run();finish([{...match,path:'Film.mkv'}]);
+        assert.equal(launches.at(-1).timeline.time,0);
+        open(remote.key,'content');press();
+        remote.history[0]={rev:11,time:0,duration:0,percent:0};
+        drawerOpts.rows[0].run();finish([{...match,path:'Film.mkv'}]);
+        assert.equal(launches.at(-1).timeline.time,0);
+        delete seasonCache.file_view;
+        sample.pop();
+        delete file.archived;delete file.lastUsed;
         Object.assign(file,original,{online:false});
         delete l.Torserver;delete l.Utils;delete l.Timeline;delete l.Player;
         console.log('Online OK, cancellation, stale reply, file identity, shared resume and completion during confirmation OK');

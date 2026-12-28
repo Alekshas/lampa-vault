@@ -11,11 +11,12 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
     // objects already referenced by the season tabs and their variants.
     function merge(old,fresh,changes){
         if(old===fresh)return old;
-        if(!old || old.name!==fresh.name || old.season!==fresh.season ||
+        if(!old || old.name!==fresh.name || old.season!==fresh.season || old.addedOn!==fresh.addedOn ||
             old.archived!==fresh.archived || old.restorable!==fresh.restorable ||
             old.files.length!==fresh.files.length || old.files.some(function(f,i){
                 var next=fresh.files[i];
                 return f.id!==next.id || f.name!==next.name || f.video!==next.video ||
+                    f.season!==next.season || f.episode!==next.episode ||
                     f.priority!==next.priority || f.size!==next.size || f.archived!==next.archived;
             })){
             changes.structure=true;
@@ -28,8 +29,8 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
         old.instance=fresh.instance;old.historyRev=fresh.historyRev;old.history=fresh.history;
         old.files.forEach(function(file,i){
             var next=fresh.files[i];
-            if(file.progress!==next.progress || !!file.url!==!!next.url || file.online!==next.online)changes.tiles=true;
-            file.progress=next.progress;file.url=next.url;file.online=next.online;
+            if(file.progress!==next.progress || !!file.url!==!!next.url || file.online!==next.online || file.lastUsed!==next.lastUsed)changes.tiles=true;
+            file.progress=next.progress;file.url=next.url;file.online=next.online;file.lastUsed=next.lastUsed;
         });
         return old;
     }
@@ -177,12 +178,16 @@ function restoreFile(t,f,where){
     }
     function choose(row){
         if(!current()){if(selection)cancelSelection(h,selection);return;}
-        if(row.hash!==h || row.key!==t.key || !!row.pick!==!!selection ||
-            !row.files.some(function(file){
-                return file.video && file.id===target.id && file.name===target.name && file.size===target.size;
-            }))return fail('Файл в раздаче изменился. Выберите его заново.');
+        // A TorrServer-only archive has no confirmed qBittorrent index yet.
+        // Keep the original identity as proof and reject ambiguous paths.
+        var matches=row.files.filter(function(file){
+            return file.video && file.size===target.size && (t.torrserverArchive?
+                sameTorrentPath(file.name,target.name):file.id===target.id && file.name===target.name);
+        });
+        if(row.hash!==h || row.key!==t.key || !!row.pick!==!!selection || matches.length!==1)
+            return fail('Файл в раздаче изменился. Выберите его заново.');
         pending=true;
-        call('choose',{hash:h,ids:[target.id],selection:selection,restore:target},function(result){
+        call('choose',{hash:h,ids:[matches[0].id],selection:selection,restore:target},function(result){
             pending=false;
             if(current()){back(where);note(selectionMessage(result));}
             refresh(function(){invalidate();});
@@ -196,6 +201,16 @@ function restoreFile(t,f,where){
         selection=row.selection;
         waitForFiles(h,selection,where,choose,fail,current);
     },fail);
+}
+// Imported TorrServer films can have an earlier Lampa position but no
+// Vault checkpoint. Use it only as a launch hint, never over a reset.
+function archivedMoviePoint(t,f,history){
+    if(!t.archived || !t.torrserverArchive || (t.key||'').indexOf('ln-movie-')!==0 ||
+        history && f.id in history || t.files.filter(visibleVideo).length!==1 || !vaultLocal())return;
+    var p=vaultProfile().points[t.key];
+    if(!p || !(p.time>0 && p.duration>=p.time) || !isFinite(p.duration) || finished(p))return;
+    var hint=normalized(p.percent,p.time,p.duration);
+    if(hint.time && !finished(hint)){hint.rev=0;return hint;}
 }
 function openSeasons(key,where,resume,remembered,startTasks,picker,restart,suggestion){
     if(closeSeries)closeSeries();
@@ -251,7 +266,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         var row=rows[pos++];
         call('files',{hash:row.hash},function(t){
             if(groupKey(t)===key && !t.pick)tasks.push(t);
-            if(!t.files.length)warning='Для части загрузок ещё нет списка файлов';
+            if(!t.files.length && !awaitingMetadata(t) && !t.torrserverArchive)warning='Для части загрузок ещё нет списка файлов';
             next();
         },function(msg){warning=msg;next();});
     }
@@ -306,7 +321,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         }
         function layout(){
             col=page?Math.min(page.columns,episodeColumns()):episodeColumns();
-            if(page && /^(task|releases|history|variants)$/.test(page.mode) && window.innerWidth<520)col=1;
+            if(page && /^(task|releases|history)$/.test(page.mode) && window.innerWidth<520)col=1;
             grid.css('grid-template-columns','repeat('+col+', minmax(0,1fr))');
             fileRows=!page && g && g.number<0?groupRows(g,col):[];
         }
@@ -369,6 +384,10 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             season(dest,false);
         }
         var solo=!tv && tasks.length===1;
+        if(!tv && !solo){
+            var preferred=movieSources().reduce(preferredSource,null);
+            if(preferred)taskIndex=tasks.indexOf(preferred.t);
+        }
         root.attr('data-theme',String(paletteIndex));
         root[0].style.setProperty('--ln-accent',themes[paletteIndex][0]);
         root[0].style.setProperty('--ln-line',themes[paletteIndex][1]);
@@ -405,7 +424,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(!page && g && !top)lastIndex[g.number]=index;
             preferred=ascent=null;
             revision++;
-            var section=picker?0:mode==='history'||mode==='variants'?at:(tv?groups.length:0);
+            var section=picker?0:mode==='history'?at:(tv?groups.length:0);
             page={title:label,items:options,back:prev,mode:mode,tab:section};
             root.attr('data-view',mode);grid.removeClass('ln-frames');
             page.columns=columns||2;layout();
@@ -459,7 +478,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             var first=files[0], amount=volume(t.size);
             var stateLabel=releaseStatus(t);
             if(stateLabel==='Скачано' && ready<files.length)stateLabel='Файлы недоступны';
-            var desc=stateLabel+' · '+amount;
+            var desc=awaitingMetadata(t)?stateLabel:stateLabel+' · '+amount;
             if(other)desc+=' · Ещё '+counted(other,'файл','файла','файлов');
             var o=card(knownTitle || releaseTitle(t),desc,function(){
                 taskIndex=i;taskPage(t.hash);
@@ -491,24 +510,37 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             o.bar=f.url?'':pct(f.progress);
             o.hint=problem(v.t)?recovery(v.t):f.name.split('/').pop();
         }
+        function transferMenu(t,files){
+            if(preview || problem(t) || t.archived)return '';
+            if(awaitingMetadata(t) && !t.files.length){
+                return t.addedOn>0 && t.size===0 && t.progress===0 && t.key===key?'empty':'metadata';
+            }
+            if(!tv && files.length===1 && !savedSource(t,files[0]) && files[0].progress<1 && !files[0].url)
+                return canStream(files[0])?'stream':'waiting';
+            return '';
+        }
         function taskPage(h,keepTop,selectedFile){
             var t=currentTask(h);
             if(!alive())return;
             if(!t)return releases();
             var options=[], files=t.files.filter(visibleVideo).sort(sortFiles);
             if(t.archived){
+                if(t.torrserverArchive && !files.length)options.push(card('Мои торренты','Список файлов пока недоступен',function(){
+                    exit();L.Activity.push({component:'mytorrents',title:'Мои торренты',page:1});
+                }));
                 files.forEach(function(f){
                     var item=card(caption(t,f) || f.name.split('/').pop(),status({t:t,f:f}),function(){
-                        startVariant(h,f.id);
+                        fileMenu(h,f.id);
                     },'ln-file',f.name);
-                    item.more=function(){fileMenu(h,f.id);};
+                    item.more=function(){fastSaved(h,f.id);};
                     options.push(item);
                 });
                 options.push(card('Найти другую раздачу','',searchFiles));
                 panel('Сохранённая раздача · '+t.name,options,solo?exit:releases,'archive',2,0,keepTop);
                 return;
             }
-            var film=!tv && files.length===1;
+            var menu=transferMenu(t,files);
+            var film=!tv && (files.length===1 || !!menu);
             var retry=retryLabel(t);
             if(retry)options.push(card(retry,releaseStatus(t)+' · '+pct(t.progress),function(){
                 if(busy || closed)return;
@@ -525,20 +557,27 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 options.push(card((numbered?'Докачать серии':'Докачать файлы')+' · '+additional.length,
                     'Выбрать файлы',function(){pickMore(h,true);},'ln-additional','Уже выбранные файлы сохранятся'));
             }
-            if(tv && !t.recoveryRequired)options.push(card('Назначить сезон',typeof t.season==='number'?seasonLabel(t.season):'Автоматически',function(){assign(h,0);}));
+            if(tv && !t.recoveryRequired && !menu)options.push(card('Назначить сезон',typeof t.season==='number'?seasonLabel(t.season):'Автоматически',function(){assign(h,0);}));
             if(!tv && !preview && !problem(t) && t.files.some(function(f){return f.video && !f.priority;}))options.push(card('Докачать файлы','Выбрать файлы',function(){pickMore(h);}));
-            if(!preview && !t.recoveryRequired)options.push(card('Удалить раздачу','',function(){review(h);},'ln-danger','Вся раздача вместе с файлами'));
-            if(!tv)files.forEach(function(f){
+            if(menu==='stream')options.unshift(card('Смотреть через TorrServer','',function(){
+                startVariant(h,files[0].id);
+            },'ln-film',files[0].name));
+            if(menu)options.push(card('Найти другую раздачу','',searchFiles,'',t.name));
+            if(menu==='empty')options.push(card('Отменить загрузку','',function(){
+                cancelEmpty(t);
+            },'ln-danger','Убрать задачу из qBittorrent без удаления файлов'));
+            if(!preview && !t.recoveryRequired && t.files.length)options.push(card('Удалить раздачу','',function(){review(h);},'ln-danger','Вся раздача вместе с файлами'));
+            if(!tv && !menu)files.forEach(function(f){
                 var v={t:t,f:f}, info=identify(t,f);
                 var o=card(info.episode===undefined?f.name.split('/').pop():'Серия '+info.episode,
                     status(v)+'   ·   '+bytes(f.size),function(){
                         var actual=findFile(h,f.id);
-                        if(actual && savedSource(actual.t,actual.f))return startVariant(h,f.id);
+                        if(actual && savedSource(actual.t,actual.f))return fileMenu(h,f.id);
                         if(!actual || !actual.f.url){note('Файл пока недоступен');return;}
                         close();var item={title:safe(title),url:origin+actual.f.url};playSelection(item,[item],where,actual.t,[actual.f]);
                     },'ln-file',f.name);
                 o.file=f.id;o.owner=h;
-                if(savedSource(t,f))o.more=function(){fileMenu(h,f.id);};
+                if(savedSource(t,f))o.more=function(){fastSaved(h,f.id);};
                 if(info.season!==undefined)o.name='С'+info.season+' · '+o.name;
                 if(film){
                     o.kind='ln-film';
@@ -549,11 +588,11 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 options.push(card('Назад',problem(t)||'Список видео пока недоступен',solo?exit:releases,'',t.recoveryRequired?recovery(t):'Список обновится автоматически'));
                 keepTop=false;
             }
-            var caption=taskCaption(t,files.length);
             var selectedIndex=0;
             if(selectedFile!==undefined)options.forEach(function(o,i){if(o.file===selectedFile)selectedIndex=i;});
-            panel(caption,options,solo?exit:releases,film?'film':'task',film?1:2,selectedIndex,keepTop);
-            page.owner=h;page.retry=retry;page.recovery=t.recoveryRequired;
+            panel(taskCaption(t,files.length),options,solo?exit:releases,film?'film':'task',film?1:2,selectedIndex,keepTop);
+            root.attr('data-transfer',menu?'yes':'no');
+            page.owner=h;page.retry=retry;page.recovery=t.recoveryRequired;page.transfer=menu;
         }
         function taskCaption(t,count){
             var status=releaseStatus(t);
@@ -565,6 +604,21 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(f)return {t:t,f:f};
         }
         function searchFiles(){findRelease(key,L.Activity.active(),exit);}
+        // A movie pack can include extras or several cuts. Never treat a
+        // random file in that pack as an alternative to the selected film.
+        function movieSources(){
+            var choices=[];
+            tasks.forEach(function(t){
+                var files=t.files.filter(visibleVideo);
+                if(files.length===1)choices.push({t:t,f:files[0]});
+            });
+            return choices;
+        }
+        function alternatives(it,v){
+            var choices=tv?it.variants:movieSources();
+            if(!tv && !choices.some(function(o){return o.f===v.f;}))return [];
+            return choices.filter(function(o){return o.f!==v.f && (o.f.url || canStream(o.f));});
+        }
         function offerSearch(msg,label){
             var box=choiceBox(root,'Найти другую раздачу?',label,msg,'Найти',function(yes){
                 if(ask===box)answer(yes);
@@ -576,8 +630,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         }
         function offerOnline(group,it,v,fromStart,quick){
             if(!alive() || ask || busy || picker || !canStream(v.f))return;
-            var f=v.f, t=v.t, p=saved(t,f);
-            var label=group.title+' · '+it.label;
+            var f=v.f, t=v.t, p=archivedMoviePoint(t,f,t.history) || saved(t,f);
+            var label=tv?group.title+' · '+it.label:it.label;
             var detail=!fromStart && p.time && !finished(p)?'Продолжить с '+clock(p.time):status(v);
             detail='Через TorrServer'+(detail && detail!=='Онлайн'?' · '+detail:'');
             var box=choiceBox(root,quick?'Подключение к TorrServer':'Смотреть без скачивания?',title+' · '+label,detail,'Да',function(yes){
@@ -602,12 +656,15 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     }
                     var entry={title:safe(title+' · '+label),url:url,torrent_hash:t.hash,episode:it.episode};
                     if(it.season>=0)entry.season=it.season;
-                    playReady(entry,[entry],where,{hash:t.hash,history:auth.history},[f],null,fromStart,
+                    var hint=!fromStart && archivedMoviePoint(t,f,auth.history), history=auth.history;
+                    if(hint){history={};history[f.id]=hint;}
+                    playReady(entry,[entry],where,{hash:t.hash,history:history},[f],null,fromStart,
                         {session:session,proof:auth.proof});
                 },function(msg){
                     if(!current())return;
                     answer(false);
-                    if(savedSource(t,f))offerSearch(msg,label);
+                    if(alternatives(it,v).length)fileMenu(t.hash,f.id,msg);
+                    else if(savedSource(t,f))offerSearch(msg,label);
                     else note(msg);
                 });
             };
@@ -626,18 +683,25 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 });
             });
         }
-        function startVariant(h,id,fromStart){
+        function startVariant(h,id,fromStart,quick){
             withVariant(h,id,function(group,it,v){
                 if(v.f.url){close();start(group,v,false,fromStart);}
-                else if((tv || savedSource(v.t,v.f)) && canStream(v.f))offerOnline(group,it,v,fromStart);
+                else if(canStream(v.f))offerOnline(group,it,v,fromStart,quick);
                 else if(savedSource(v.t,v.f))searchFiles();
                 else note(problem(v.t)?recovery(v.t):status(v));
             });
         }
-        function fileMenu(h,id){
+        function fastSaved(h,id){
             withVariant(h,id,function(group,it,v){
-                var f=v.f, t=v.t, p=saved(t,f), archived=savedSource(t,f);
-                var resume=p.time && !finished(p), opts=[], extra=group.number<0;
+                if(canStream(v.f))return offerOnline(group,it,v,false,true);
+                if(!alternatives(it,v).length)return searchFiles();
+                fileMenu(h,id);
+            });
+        }
+        function fileMenu(h,id,failed){
+            withVariant(h,id,function(group,it,v){
+                var f=v.f, t=v.t, p=archivedMoviePoint(t,f,t.history) || saved(t,f), archived=savedSource(t,f);
+                var resume=p.time && !finished(p), opts=[], extra=group.number<0, others=alternatives(it,v);
                 function row(icon,label,fn,hint){
                     opts.push({icon:icon,title:label,subtitle:hint,run:function(){
                         drawerOpen=false;
@@ -646,11 +710,25 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 }
                 if(f.url || canStream(f)){
                     row(f.url?vaultIcons.play:vaultIcons.stream,resume?'Продолжить':finished(p)?'Смотреть заново':'Смотреть',
-                        function(){startVariant(h,id);},resume?clock(p.time):'');
-                    if(resume)row(vaultIcons.restart,'Начать сначала',function(){startVariant(h,id,true);});
+                        function(){startVariant(h,id,false,archived);},resume?clock(p.time):f.url?'':'TorrServer');
+                    if(resume)row(vaultIcons.restart,'Начать сначала',function(){startVariant(h,id,true,archived);});
                 }
+                var focusRow=0;
+                if(others.length){
+                    if(failed)focusRow=opts.length;
+                    opts.push({icon:vaultIcons.more,title:'Другой источник',stay:true,run:function(render,backTo){
+                        render(others.map(function(o){
+                            return {icon:o.f.url?vaultIcons.disk:vaultIcons.stream,
+                                title:sourceName(o.t.name,o.f.name),subtitle:volume(o.f.size),run:function(){
+                                    if(alive())startVariant(o.t.hash,o.f.id,false,true);
+                                }};
+                        }),0,function(render){render(opts,backTo);});
+                    }});
+                }
+                var needsSearch=archived && !canStream(f) && !others.length;
+                if(needsSearch)row(vaultIcons.search,'Найти другую раздачу',searchFiles);
                 if(!preview && archived && (t.restorable || f.archived && !t.archived)){
-                    row(vaultIcons.download,'Скачать на NAS',function(){
+                    row(vaultIcons.download,'Скачать',function(){
                         if(pending)return note('Дождитесь завершения запроса');
                         exit();restoreFile(t,f,where);
                     },volume(f.size));
@@ -672,11 +750,12 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     taskIndex=tasks.indexOf(t);
                     taskPage(h,false,id);
                 });
-                row(vaultIcons.search,'Найти другую раздачу',searchFiles);
+                if(!needsSearch)row(vaultIcons.search,'Найти другую раздачу',searchFiles);
                 if(vaultPanel)return;
                 drawerOpen=true;
-                dismissDrawer=vaultDrawer({title:extra?it.label:title,subtitle:extra?sourceName(t.name,f.name):group.title+' · '+it.label,
-                    rows:opts,cancel:function(){drawerOpen=false;if(alive())focus();},
+                dismissDrawer=vaultDrawer({title:extra && tv?it.label:title,
+                    subtitle:failed || (extra?sourceName(t.name,f.name):group.title+' · '+it.label),
+                    rows:opts,focus:focusRow,cancel:function(){drawerOpen=false;if(alive())focus();},
                     closed:function(){drawerOpen=false;dismissDrawer=null;}});
             });
         }
@@ -817,20 +896,30 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             call(route,payload,function(){
                 busy=false;
                 if(route==='delete')note('Раздача удалена через qBittorrent');
+                if(route==='cancel')note('Загрузка отменена');
                 if(alive())reload();else refresh(function(){invalidate();});
             },function(msg){busy=false;if(!closed){describe();note(msg);}});
         }
         function answer(yes){
             if(!ask || !alive() || busy)return;
-            if(yes && ask.token && (document.hidden || !ask.el[0].getClientRects().length ||
+            if(yes && (ask.token || ask.cancelTask) && (document.hidden || !ask.el[0].getClientRects().length ||
                 (L.Controller.enabled && L.Controller.enabled().name!=='ln_seasons')))yes=false;
             if(yes && ask.start)return ask.start();
             var box=ask;ask=null;
             box.el.remove();L.Controller.collectionSet(root);focus();
             if(box.stop)box.stop();
             if(yes && box.token)change('delete',{token:box.token,confirm:true});
+            if(yes && box.cancelTask)change('cancel',box.cancelTask);
         }
         function askFocus(i){if(ask)choiceFocus(ask,i);}
+        function cancelEmpty(t){
+            if(!alive() || busy || ask || !page || page.owner!==t.hash || transferMenu(t,t.files)!=='empty')return;
+            var box=choiceBox(root,'Отменить загрузку?',t.name,'Из qBittorrent будет убрана только пустая задача. Файлы останутся на диске.',
+                'Убрать задачу',function(yes){if(ask===box)answer(yes);});
+            box.cancelTask={hash:t.hash,key:t.key,addedOn:t.addedOn,confirm:true};
+            ask=box;
+            L.Controller.collectionSet(ask.el);askFocus(0);
+        }
         function review(h){
             var stamp=++revision;
             call('review',{key:key,hashes:[h]},function(info){
@@ -889,13 +978,9 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 if(!it.air.aired)return note(it.label+' · '+airLabel(it.air.date));
                 return searchFiles();
             }
-            if(it.variants.length===1)return startVariant(it.best.t.hash,it.best.f.id);
-            panel(it.label,it.variants.map(function(v){
-                var option=card(v.f.name.split('/').pop(),status(v)+' · '+bytes(v.f.size),function(){startVariant(v.t.hash,v.f.id);},'',releaseName(v.t)+' · '+v.f.name);
-                option.meta=releaseName(v.t);
-                option.more=function(){fileMenu(v.t.hash,v.f.id);};
-                return option;
-            }),function(){season(at,false);},'variants',2);
+            var v=it.best;
+            if(savedSource(v.t,v.f))return fileMenu(v.t.hash,v.f.id);
+            startVariant(v.t.hash,v.f.id);
         }
         function season(i,stay){
             leavePicker();
@@ -972,15 +1057,15 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 sourceInfo.find('small').text('Для этой серии нет сохранённой раздачи.');
                 sourceInfo.toggle(true);
             }
-            if(!top && v && savedSource(v.t,v.f) && item.variants.length===1){
+            if(!top && v && savedSource(v.t,v.f)){
                 var p=saved(v.t,v.f), can=canStream(v.f), pointText=p.time && !finished(p)?clock(p.time):'';
                 var actionLabel=can?(pointText?'Продолжить с '+pointText:'Смотреть')+' через TorrServer':searchLabel(v);
                 if(g.number>=0){
                     sourceInfo.find('b').text(item.label+(pointText?' · '+pointText+(p.duration?' из '+clock(p.duration):''):''));
-                    sourceInfo.find('small').text(can?'Файл удалён. Раздача сохранена.':v.f.online?'Настройте TorrServer или найдите другую раздачу.':'У этой серии нет доступного источника.');
+                    sourceInfo.find('small').text(can?'Раздача сохранена. Можно смотреть без скачивания.':v.f.online?'Настройте TorrServer или найдите другую раздачу.':'У этой серии нет доступного источника.');
                     sourceInfo.toggle(true);
                 }
-                return footerAction(actionLabel,g.number<0?v.f.name:sourceName(v.t.name,v.f.name));
+                return footerAction('Действия',g.number<0?v.f.name:sourceName(v.t.name,v.f.name),actionLabel);
             }
             if(g.number<0){
                 if(top)return foot.text('← →  Выбрать вкладку    ·    ↓  Перейти к файлам');
@@ -1000,7 +1085,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 return foot.text(item.label+' · '+(item.air.date?'Ожидается выход · ':'')+airLabel(item.air.date));
             }
             if(!top && problem(v.t))return foot.text(problem(v.t)+' · '+recovery(v.t));
-            if(!top && canStream(v.f) && item.variants.length===1){
+            if(!top && canStream(v.f)){
                 var progress=saved(v.t,v.f);
                 return foot.text('ОК — смотреть через TorrServer'+(progress.time && !finished(progress)?' с '+clock(progress.time):''));
             }
@@ -1012,9 +1097,9 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             }
             foot.text(top?'← →  Выбрать вкладку    ·    ↓  Перейти к сериям':(index+1)+' / '+g.items.length+'   ·   '+v.f.name.split('/').pop());
         }
-        function footerAction(label,note){
+        function footerAction(label,note,hold){
             if(typeof foot.html!=='function')return foot.text(label+' · '+note);
-            foot.html('<div class="ln-keys"><strong><kbd>ОК</kbd>'+safe(label)+'</strong><em>'+safe(note)+'</em><span><kbd>Долгое ОК</kbd>Действия</span></div>');
+            foot.html('<div class="ln-keys"><strong><kbd>ОК</kbd>'+safe(label)+'</strong><em>'+safe(note)+'</em><span><kbd>Долгое ОК</kbd>'+safe(hold||'Действия')+'</span></div>');
         }
         function focus(){
             if(!alive() || ask || drawerOpen)return;
@@ -1103,8 +1188,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             cell.data('lnStamp',stamp).removeClass('ln-search ln-future ln-fresh')
                 .toggleClass('ln-error',!archive && !!problem(v.t)).toggleClass('ln-wait',!archive && !v.f.url)
                 .toggleClass('ln-saved-file',!!archive).toggleClass('ln-watched',!!(v.f.url || archive) && finished(p));
-            if(archive && !source && typeof cell.find('u').html==='function')
-                cell.find('u').html(stream?vaultIcons.stream:vaultIcons.search);
+            if(!source && typeof cell.find('u').html==='function')
+                cell.find('u').html(archive?(stream?vaultIcons.play:vaultIcons.search):'');
             cell.find('b').text(label);
             cell.attr('aria-label',label+' · '+line);
             if(source && (v.f.url || archive)){
@@ -1122,7 +1207,11 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         function repaint(changed,failed,structural,tiles){
             var connectionChanged=offline!==failed;
             offline=failed;
-            if(!changed && !structural){if(connectionChanged)describe();return;}
+            // The two-minute threshold can pass without a change in qBittorrent.
+            if(!changed && !structural && !(page && !failed && tasks.some(awaitingMetadata))){
+                if(connectionChanged)describe();
+                return;
+            }
             if(!tasks.length){
                 close();back(where);refresh(function(){invalidate();});
                 note('Раздача больше не найдена');return;
@@ -1170,12 +1259,13 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     if(!current)return releases();
                     taskIndex=locate(tasks,'hash',page.owner);
                     // If retry disappears after an external start, never move focus to Delete.
-                    if(structural || page.recovery!==current.recoveryRequired || page.retry!==retryLabel(current)){
+                    var visible=current.files.filter(visibleVideo);
+                    if(structural || page.recovery!==current.recoveryRequired || page.retry!==retryLabel(current) ||
+                        (page.mode!=='archive' && page.transfer!==transferMenu(current,visible))){
                         var selected=page.items[index];
                         return taskPage(page.owner,top,selected && selected.file);
                     }
-                    if(page.mode==='task')root.find('.ln-header span').text(taskCaption(current,
-                        current.files.filter(function(f){return f.video && f.priority;}).length));
+                    if(page.mode==='task' || page.transfer)root.find('.ln-header span').text(taskCaption(current,visible.length));
                 }
                 if(newTabs){
                     updateTab();if(!ask){L.Controller.collectionSet(root);focus();}
@@ -1236,7 +1326,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 bind(cell,false,i,function(){select(i);});
                 cell.on('hover:long',function(){
                     var v=g.items[i] && g.items[i].best;
-                    if(!page && v)fileMenu(v.t.hash,v.f.id);
+                    if(!page && v && savedSource(v.t,v.f))fastSaved(v.t.hash,v.f.id);
+                    else if(!page && v)fileMenu(v.t.hash,v.f.id);
                     else if(!page && it.air && it.air.aired && !drawerOpen && !ask && !busy && alive())searchFiles();
                 });
             });

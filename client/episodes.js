@@ -89,21 +89,25 @@ function groupRows(group,col){
     });
     return lines;
 }
+// Compare candidates for the same episode only. Arrival order and the
+// download date do not tell us which translation the viewer last chose.
+function preferredSource(a,v){
+    if(!a)return v;
+    var local=!!(a.f.url || a.f.ready), other=!!(v.f.url || v.f.ready);
+    if(local!==other)return other?v:a;
+    if(!local && !!a.f.online!==!!v.f.online)return v.f.online?v:a;
+    var recent=(v.f.lastUsed||0)-(a.f.lastUsed||0);
+    if(recent)return recent>0?v:a;
+    if(savedSource(a.t,a.f)!==savedSource(v.t,v.f))return savedSource(v.t,v.f)?a:v;
+    var rev=saved(v.t,v.f).rev-saved(a.t,a.f).rev;
+    if(rev)return rev>0?v:a;
+    return v.f.progress>a.f.progress?v:a;
+}
 function updateVariants(g){
     g.ready=0;
     g.items.forEach(function(item){
         if(!item.variants.length)return;
-        item.best=item.variants.reduce(function(a,v){
-            if(!a.f.url && v.f.url)return v;
-            if(v.f.url && a.f.url && saved(v.t,v.f).rev>saved(a.t,a.f).rev)return v;
-            if(!a.f.url && !v.f.url){
-                if(savedSource(a.t,a.f)!==savedSource(v.t,v.f))return savedSource(v.t,v.f)?a:v;
-                if(!!a.f.online!==!!v.f.online)return v.f.online?v:a;
-                if(saved(v.t,v.f).rev!==saved(a.t,a.f).rev)return saved(v.t,v.f).rev>saved(a.t,a.f).rev?v:a;
-                if(v.f.progress>a.f.progress)return v;
-            }
-            return a;
-        });
+        item.best=item.variants.reduce(preferredSource);
         if(item.best.f.url)g.ready++;
     });
 }
@@ -175,7 +179,15 @@ function progressText(p){
 }
 function identify(t,f){
     var path=f.name.split('/'), name=path.pop();
-    return episodeInfo(name,t.key,path.join('/'),t.name,t.season);
+    var info=episodeInfo(name,t.key,path.join('/'),t.name,t.season);
+    // Lampa may default to season one. Never replace an explicit season
+    // in the filename or a manual assignment with that guess.
+    if((t.key||'').indexOf('ln-tv-')===0 && typeof f.season==='number' && typeof f.episode==='number' &&
+        vaultEpisode(f.season,f.episode)){
+        if(info.season===undefined)info.season=f.season;
+        if(info.episode===undefined)info.episode=f.episode;
+    }
+    return info;
 }
 function caption(t,f){
     var info=identify(t,f);
@@ -188,7 +200,8 @@ function watchTracks(t){
         return savedExtras.length?t.tracks.concat(savedExtras):t.tracks;
     }
     return (t.files||[]).filter(visibleVideo)
-        .map(function(f){return {id:f.id,name:f.name,ready:!!f.url,online:!!f.online,archived:!!f.archived};});
+        .map(function(f){return {id:f.id,name:f.name,ready:!!f.url,online:!!f.online,archived:!!f.archived,
+            season:f.season,episode:f.episode,lastUsed:f.lastUsed};});
 }
 function summary(t,forCard){
     // The files response carries current history even if the card still shows an old episode.
@@ -283,8 +296,8 @@ function seriesPoint(rows,suggest){
             if(slot.season<0){others.push(v);return;}
             var id=slot.season+':'+slot.episode, entry=episodes[id] || (episodes[id]={});
             if(finished(p))entry.done=true;
-            if(f.ready && (!entry.file || p.rev>entry.file.p.rev))entry.file=v;
-            if(f.online && (!entry.stream || p.rev>entry.stream.p.rev))entry.stream=v;
+            if(f.ready)entry.file=preferredSource(entry.file,v);
+            if(f.online)entry.stream=preferredSource(entry.stream,v);
         });
     });
     if(!latest)return;

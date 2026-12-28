@@ -30,3 +30,6 @@
 .ln-episodes .ln-tiles .ln-other i{background:var(--ln-accent)}
 @media(max-width:850px){.ln-keys em{display:none}.ln-link-note{padding:.45em 0}}
 @media(max-width:640px),(max-height:520px){.ln-keys span,.ln-episodes .ln-link-note{display:none!important}.ln-episodes .ln-tiles[data-mode=episodes] .ln-other{padding:.6em}.ln-episodes .ln-foot.ln-other-hint{white-space:normal}}
+.ln-episodes[data-view=film][data-transfer=yes] .ln-header{flex-wrap:wrap}
+.ln-episodes[data-view=film][data-transfer=yes] .ln-header span{display:block;flex:0 0 100%;max-width:100%;margin:.58em 0 0;white-space:normal;line-height:1.35}
+.ln-episodes[data-view=film][data-transfer=yes] .ln-device{display:none!important}
