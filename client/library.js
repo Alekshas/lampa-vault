@@ -377,43 +377,36 @@ function counted(n,one,few,many){
     return n+' '+(pair>=11 && pair<=14?many:last===1?one:last>=2 && last<=4?few:many);
 }
 function episodeCount(n){return counted(n,'серия','серии','серий');}
-function feedMark(card){
-    if(card.lvPoster)return;
-    var d=card.card_data;
-    if(!d || !card.classList || !card.classList.contains('card'))return;
-    var mark=card.querySelector('.ln-disk');
-    var key=movieKey(d), count=0;
-    if(key && d.gender===undefined && (!d.media_type || d.media_type==='tv' || d.media_type==='movie') &&
-       !card.classList.contains('card--collection') && !card.querySelector('.ln-badge')){
-        count=feedCount(key);
-    }
+// Use only playable local files. Archived sources and pending downloads have no disk.
+function posterDisk(card,key,showNews){
+    var mark=card.querySelector('.ln-disk'), count=key && feedCount(key);
     if(!count){
         if(mark)mark.remove();
         return;
     }
-    var text=key.indexOf('ln-tv-')===0 ? episodeCount(count) : '';
-    var news=notices[key], extra=news?'+'+news.count:'';
-    if(mark && mark.textContent===text+extra)return;
+    var news=showNews && notices[key], extra=news?'+'+news.count:'';
+    var label='Скачано'+(key.indexOf('ln-tv-')===0?' · '+episodeCount(count):'')+(news?' · '+news.label:'');
     if(!mark){
-        var age=card.querySelector('.card__age');
-        // Lampa omits the year element for undated titles. Keep compact and promo cards intact.
-        if(!age && (card.classList.contains('card--small') || card.classList.contains('card--wide') ||
-            !card.querySelector('.card__title')))return;
+        var view=card.querySelector('.card__view');
+        if(!view)return;
         mark=document.createElement('span');
-        mark.className=age?'ln-disk':'card__age ln-disk';
+        mark.className='ln-disk';
         mark.setAttribute('role','img');
         mark.innerHTML=diskIcon+'<span class="ln-disk-count"></span>';
-        (age || card).appendChild(mark);
+        // Reserve the corner for the disk even when all four native icons are present.
+        view.insertBefore(mark,view.firstChild);
     }
-    mark.setAttribute('aria-label',(text?'Скачано · '+text:'Скачано')+(news?' · '+news.label:''));
-    var countNode=mark.lastElementChild;
-    countNode.textContent=text;
-    if(news){
-        var flag=document.createElement('span');
-        flag.className='ln-new';
-        flag.textContent=extra;
-        countNode.appendChild(flag);
-    }
+    if(mark.getAttribute('aria-label')!==label)mark.setAttribute('aria-label',label);
+    if(mark.lastElementChild.textContent!==extra)mark.lastElementChild.textContent=extra;
+}
+function feedMark(card){
+    if(card.lvPoster)return;
+    var d=card.card_data;
+    if(!d || !card.classList || !card.classList.contains('card'))return;
+    var eligible=d.gender===undefined && (!d.media_type || d.media_type==='tv' || d.media_type==='movie') &&
+        !card.classList.contains('card--collection') && !card.classList.contains('card--small') &&
+        !card.classList.contains('card--wide') && !card.querySelector('.ln-badge');
+    posterDisk(card,eligible && movieKey(d),true);
 }
 // Visible cards register their count in feedCount. On an idle refresh,
 // skip the DOM entirely if none changed and no new title became playable.

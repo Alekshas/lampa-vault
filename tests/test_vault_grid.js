@@ -58,7 +58,8 @@ for(const change of [{rows:[partial]},{rows:[active]},{watching:true},{watched:t
 assert.equal(vaultList([{...queued,archives:removed.archives}],2,0,0).length,1);
 notices[fresh.key]={label:'Вышла 12-я серия'};
 assert.equal(vaultLabel(fresh,0).tone,'fresh');
-assert.equal(vaultLabel(fresh,4).mark,'disk');
+assert.equal(vaultLabel(fresh,4).mark,'');
+assert.equal(vaultLabel({...fresh,caption:'Смотрю'},0).text,'');
 assert.equal(vaultLabel(fresh,1).text,'8,0\u00a0КБ');
 assert.equal(list[0],movie);
 console.log('Library tabs, typed keys, filters, sorting, archived sources and transfer labels OK');

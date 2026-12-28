@@ -66,7 +66,7 @@ function device(source,mem=empty(),opts={}){
         }
     }
     const document={hidden:false,addEventListener(k,f){(dom[k]??=[]).push(f)},
-        createElement(){return {lastElementChild:{},setAttribute(k,v){this[k]=v}}}};
+        createElement(){return {lastElementChild:{},getAttribute(k){return this[k]},setAttribute(k,v){this[k]=v}}}};
     vm.runInNewContext(instrument(source,'expose({feedCount,episodeCount,updateLibrary,vaultEntries,vaultOnlineStart,vaultOnlinePoint});'),{
         window:{Lampa:L,appready:true,jQuery:()=>({each(){}})},location:new URL(client),document,
         setInterval(fn){tick=fn},setTimeout(fn){timers.push(fn);return 1},XMLHttpRequest:Wire,expose(x){api=x}
@@ -110,14 +110,15 @@ function feed(d){
     assert.equal(feedCount('ln-movie-7'),1);
     assert.deepEqual([1,4,11,21,112].map(episodeCount),['1 серия','4 серии','11 серий','21 серия','112 серий']);
     let mark;
-    const year={appendChild(el){mark=el;el.remove=()=>{mark=null}}};
+    const view={insertBefore(el){mark=el;el.remove=()=>{mark=null}}};
     const element={classList:{contains:s=>s==='card'},card_data:{id:7,name:'Demo'},
-        querySelector:s=>s==='.card__age'?year:s==='.ln-disk'?mark:null};
+        querySelector:s=>s==='.card__view'?view:s==='.ln-disk'?mark:null};
     d.visible(element);
-    assert.equal(mark.lastElementChild.textContent,'3 серии');
+    assert.equal(mark['aria-label'],'Скачано · 3 серии');assert.equal(mark.lastElementChild.textContent,'');
     assert.match(mark.innerHTML,/svg/);
     element.card_data={id:7,title:'Film'};
     d.visible(element);
+    assert.equal(mark['aria-label'],'Скачано');
     assert.equal(mark.lastElementChild.textContent,'');
     updateLibrary({items:[]});
     d.visible(element);

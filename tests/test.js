@@ -1309,14 +1309,14 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
 {
     let api, fetches=0, callback, mark, detail, badgeText;
     const mock={Api:{seasons(card,n,cb){fetches++;callback=cb;}},Listener:{follow(){}},Storage:{field:()=> 'tmdb'}};
-    const year={appendChild(el){mark=el;el.remove=()=>{mark=null}}};
+    const view={insertBefore(el){mark=el;el.remove=()=>{mark=null}}};
     const element={classList:{contains:s=>s==='card'},card_data:{id:220542,name:'Show'},
-        querySelector:s=>s==='.card__age'?year:s==='.ln-disk'?mark:null};
+        querySelector:s=>s==='.card__view'?view:s==='.ln-disk'?mark:null};
     const notice={length:0,first(){return this},text(v){if(v===undefined)return detail;detail=v;return this},
         appendTo(){this.length=1;return this},remove(){detail=null;this.length=0}};
     const badge={attr:k=>k==='data-ln'?tv:'catalog',closest:()=>({find:()=>notice}),
         text(v){if(v===undefined)return badgeText;badgeText=v},toggle(){}};
-    const doc={createElement(){return {lastElementChild:{appendChild(v){this.textContent+=v.textContent}},
+    const doc={createElement(){return {lastElementChild:{},getAttribute(k){return this[k]},
         setAttribute(k,v){this[k]=v}}}};
     function jq(s){
         if(s===badge)return badge;
@@ -1330,10 +1330,10 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     const rows=[task('a',[1,2,3,4,5,6]),task('b',[6,8,9,10,11])];
     const reload=()=>api.updateLibrary({items:rows});
     reload();reload();
-    assert.equal(fetches,1);assert.equal(mark.lastElementChild.textContent,'10 серий');
+    assert.equal(fetches,1);assert.equal(mark['aria-label'],'Скачано · 10 серий');assert.equal(mark.lastElementChild.textContent,'');
     callback({3:{season_number:3,episodes:[{episode_number:7,air_date:'2020-02-01'},
         {episode_number:12,air_date:'2020-02-12'},{episode_number:13,air_date:'2099-12-29'}]}});
-    assert.equal(mark.lastElementChild.textContent,'10 серий+1');
+    assert.equal(mark.lastElementChild.textContent,'+1');
     assert.match(mark['aria-label'],/Вышла 12-я серия/);
     assert.equal(detail,'+1');
     assert.equal(badgeText,'');
@@ -1375,9 +1375,9 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     assert.equal(api.seasonData({season_number:1,episodes:[{episode_number:18}]},3),undefined);
     assert.equal(api.seasonData({episodes:[{episode_number:100001}]},3),undefined);
     const twelve=task('c',[12]);twelve.tracks[0].ready=false;twelve.ready=0;rows.push(twelve);
-    reload();assert.equal(detail,null);assert.equal(mark.lastElementChild.textContent,'10 серий');
+    reload();assert.equal(detail,null);assert.equal(mark['aria-label'],'Скачано · 10 серий');assert.equal(mark.lastElementChild.textContent,'');
     twelve.ready=1;twelve.tracks[0].ready=true;reload();
-    assert.equal(mark.lastElementChild.textContent,'11 серий');assert.equal(fetches,1);
+    assert.equal(mark['aria-label'],'Скачано · 11 серий');assert.equal(mark.lastElementChild.textContent,'');assert.equal(fetches,1);
     rows.pop();rows.push({...task('x',[1]),tracks:[{id:1,name:'Unknown.mkv',ready:true}]});
     reload();assert.equal(detail,null);
     api.updateLibrary({items:[]});assert.equal(mark,null);

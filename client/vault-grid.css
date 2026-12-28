@@ -18,7 +18,6 @@
 .lv-grid .lv-clock{flex:none;white-space:pre;font-variant-numeric:tabular-nums}
 .lv-grid .lv-mark{display:flex;align-items:center;flex:none;margin-right:.4em}
 .lv-grid .lv-mark svg{width:1.07em;height:1.07em}
-.lv-grid .lv-mark.lv-disk{color:#d8eee4}
 .lv-grid .lv-mark.lv-stream{color:#c6d6ff}
 .lv-grid .lv-mark.lv-heart{color:#ff9097}
 .lv-grid .lv-mark.lv-fresh{width:.42em;height:.42em;background:#7decb4;border-radius:50%}

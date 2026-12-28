@@ -72,7 +72,7 @@ function vaultLabel(e,tab,poster){
     var mark='', text='', tone='', amount, total, pctDone;
     var year=vaultYear(e.card||poster||{})||'';
     if(tab===vaultWatching || tab===vaultAll)
-        mark=e.quick && e.quick.action==='search'?'search':e.stream?'stream':rows.length?'disk':'';
+        mark=e.quick && e.quick.action==='search'?'search':e.stream?'stream':'';
     if(tab===vaultDownloads){
         amount=vaultAmount(rows);
         total=rows.reduce(function(n,t){return n+(t.size||0);},0);
@@ -87,7 +87,7 @@ function vaultLabel(e,tab,poster){
     }else if(tab===vaultWatched){
         text=vaultDate(e.lastWatched);
     }else if(e.watching && e.caption){
-        text=e.caption;
+        text=tab===vaultWatching && e.caption==='Смотрю'?'':e.caption;
     }else if(news){
         text=news.label;tone='fresh';
     }else if(e.later && vaultCanWait(e)){
@@ -102,6 +102,7 @@ function vaultLabel(e,tab,poster){
 }
 function vaultPaint(node,e,tab){
     var info=vaultLabel(e,tab,node.lvPoster), token=JSON.stringify(info);
+    if(tab!==vaultDownloads)posterDisk(node,e.key,info.tone!=='fresh');
     if(node.lvLabel===token)return;
     node.lvLabel=token;
     var box=jq(node), line=box.find('.card__age').first();
