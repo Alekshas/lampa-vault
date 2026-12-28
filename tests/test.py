@@ -416,6 +416,40 @@ class Test(unittest.TestCase):
         self.assertNotIn('selectionStuck',b.dispatch('files',dict(hash=h)))
         self.assertEqual(b.dispatch('list',{})['pendingBytes'],0)
 
+    def test_empty_metadata_cancellation(self):
+        b.add(dict(uri=uri,key='ln-movie-123'))
+        self.t.update(state='metaDL',size=0,num_seeds=0,num_leechs=0,added_on=123)
+        args=dict(hash=h,key='ln-movie-123',addedOn=123,confirm=True)
+        self.assertTrue(b.dispatch('list',{})['items'][0]['noPeers'])
+        # A non-empty manifest, stale dialog, changed owner or in-flight bytes must stop us.
+        self.assertRaises(b.Issue,b.dispatch,'cancel',args)
+        self.fs=[]
+        for change in (dict(addedOn=120), dict(confirm=False), dict(key='ln-tv-123')):
+            self.assertRaises(b.Issue,b.dispatch,'cancel',dict(args,**change))
+        for change in (dict(size=50),dict(downloaded=1),dict(completed=5),dict(state='downloading'),
+                       dict(tags=b.TAG+',ln-movie-123,'+b.PICK), dict(category='foreign')):
+            with patch.dict(self.t,change):
+                self.assertRaises(b.Issue,b.dispatch,'cancel',args)
+        def advance(route,*args):
+            if route.startswith('files?'):self.t['state']='downloading'
+            return self.q(route,*args)
+        with patch.object(b,'q',advance):
+            self.assertRaises(b.Issue,b.dispatch,'cancel',args)
+        self.assertFalse(any(k=='delete' for k,_ in self.calls))
+        self.t['state']='forcedMetaDL'
+        self.assertTrue(b.dispatch('cancel',args)['ok'])
+        self.assertEqual([d for k,d in self.calls if k=='delete'],[dict(hashes=h,deleteFiles='false')])
+
+    def test_stream_partial_movie(self):
+        b.add(dict(uri=uri,key='ln-movie-123'))
+        self.t.update(magnet_uri=uri)
+        f=b.dispatch('files',dict(hash=h))['files'][0]
+        self.assertTrue(f['online'])
+        args=dict(hash=h,key='ln-movie-123',session=2,name=f['name'],id=f['id'],size=f['size'])
+        self.assertTrue(b.dispatch('online',args)['proof'])
+        self.properties=dict(private=True)
+        self.assertRaises(b.Issue,b.dispatch,'online',args)
+
     def test_release_diagnostics(self):
         b.dispatch('add',dict(uri=uri,key='ln-tv-123',pick=False))
         def live(**values):

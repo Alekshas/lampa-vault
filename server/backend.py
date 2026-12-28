@@ -105,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(history.home_sync(vault.DB, d))
         if path=='/_nas/zidoo' and isinstance(d,dict):
             return self.reply(vault.zidoo_open(d))
-        check(isinstance(d, dict) and path in ('/_nas/status','/_nas/nnm-check','/_nas/parser','/_nas/list','/_nas/season','/_nas/playback','/_nas/progress','/_nas/online','/_nas/files','/_nas/choose','/_nas/resume','/_nas/add','/_nas/discard','/_nas/review','/_nas/delete'))
+        check(isinstance(d, dict) and path in ('/_nas/status','/_nas/nnm-check','/_nas/parser','/_nas/list','/_nas/season','/_nas/playback','/_nas/progress','/_nas/online','/_nas/files','/_nas/choose','/_nas/cancel','/_nas/resume','/_nas/add','/_nas/discard','/_nas/review','/_nas/delete'))
         # Do not block playback, history or qBittorrent while Lampac responds.
         if path=='/_nas/nnm-check':
             return self.reply(resolve_nnm(d,True))
@@ -125,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
                     if route=='progress':
                         print('NAS progress rejected',flush=True)
                     raise
-        if route in ('add','choose','discard','delete','resume'):
+        if route in ('add','choose','cancel','discard','delete','resume'):
             print('NAS', route, 'existing' if result.get('existing') else 'ok')
         if route in ('list','files') and vault.smb_enabled():
             result['zidoo'] = self.headers.get('X-Real-IP') == vault.ZIDOO_HOST

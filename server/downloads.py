@@ -178,6 +178,8 @@ def snapshot(t):
                 size=t['size'], left=remaining(t), speed=t['dlspeed'], pick=PICK in tags,
                 key=next((x for x in tags if re.fullmatch('ln-(movie|tv)-[0-9]+', x)), ''))
 
+    if t['state'] in ('metaDL','forcedMetaDL') and t.get('num_seeds') == t.get('num_leechs') == 0:
+        row['noPeers'] = True
     if mixed_selection(t):
         row.update(pick=False, failure='draft', recoveryRequired=True)
     pending = pending_starts.get(t['hash'])
@@ -481,7 +483,7 @@ def online_enabled():
 
 def online_candidate(t, f, key):
     return (online_enabled()
-            and key.startswith('ln-tv-') and PICK not in flags(t)
+            and key.startswith(('ln-tv-', 'ln-movie-')) and PICK not in flags(t)
             and t['state'] in ('downloading', 'forcedDL', 'stalledDL', 'queuedDL')
             and video(f) and f['priority'] > 0 and f['size'] > 0 and 0 <= f['progress'] < 1)
 
@@ -845,6 +847,24 @@ def with_counts(t, metadata=None, source=None):
     return data
 
 
+def cancel_metadata(h, t, d):
+    # Different from deleting a manifest: an empty task has no files to review.
+    # Do not let a stale dialog cancel a later download of the same magnet.
+    key, added = d.get('key'), d.get('addedOn')
+    check(d.get('confirm') is True and type(added) is int and added > 0)
+    check(isinstance(key, str) and re.fullmatch('ln-(movie|tv)-[1-9][0-9]{0,13}', key))
+
+    def empty(row):
+        return (row and owned(row) and PICK not in flags(row)
+                and {x for x in flags(row) if x.startswith(('ln-tv-', 'ln-movie-'))} == {key}
+                and row.get('added_on') == added and row['state'] in ('metaDL', 'forcedMetaDL')
+                and row['size'] == row['progress'] == row.get('completed', 0) == 0
+                and row.get('downloaded', 0) == 0)
+    check(empty(t) and files(h) == [] and empty(get(h)),
+          'Состояние загрузки изменилось. Откройте раздачу заново.')
+    return remove_empty(h)
+
+
 def discard(h, t, d):
     check(d.get('confirm') is True, 'Подтвердите удаление незавершённого выбора')
     check_selection(t, d)
@@ -858,7 +878,12 @@ def discard(h, t, d):
           and current['state']==t['state'] and current['progress']==0
           and current.get('completed',0)==0 and current.get('added_on')==t.get('added_on'),
           'Задача изменилась. Обновите список.')
+    return remove_empty(h)
+
+
+def remove_empty(h):
     q('delete', dict(hashes=h, deleteFiles='false'))
+    totals_cache.pop(h, None)
     selections.pop(h, None)
     counts_cache.pop(h, None)
     for _ in range(12):
@@ -1005,7 +1030,7 @@ def confirmed_delete(d):
 
 # A mutation may partly succeed even when its HTTP response is lost.
 # Increment under LOCK before the first write to invalidate in-flight reads.
-CATALOG_WRITES = {'add','choose','resume','discard','delete','season'}
+CATALOG_WRITES = {'cancel','add','choose','resume','discard','delete','season'}
 catalog_revision = 0
 
 
@@ -1148,6 +1173,8 @@ def dispatch(route, d):
         return progress(t,d)
     if route == 'online':
         return online(t,d)
+    if route == 'cancel':
+        return cancel_metadata(h,t,d)
     if route == 'discard':
         return discard(h, t, d)
     if route == 'choose':
