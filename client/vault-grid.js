@@ -324,6 +324,14 @@ function vaultCatalog(object){
         jq(root).addClass('lv-grid').prepend(toolbar);
         root.addEventListener('hover:long',hold,true);
         comp.scroll.minus(toolbar);
+        // Category sends wheel steps straight to Navigator, bypassing control.down.
+        // Leave the tab-only collection before letting Lampa move by one row.
+        var wheel=comp.scroll.onWheel;
+        if(typeof wheel==='function')comp.scroll.onWheel=function(step){
+            if(!content() || reset)return;
+            if(section>=0 && step>0)cards();
+            if(section<0)wheel.call(this,step);
+        };
         vaultTabs.forEach(function(label,i){
             jq('<div class="lv-tab selector" role="tab"></div>').text(label).attr('aria-selected',i===tab?'true':'false')
                 .on('hover:enter',function(){
@@ -367,6 +375,9 @@ function vaultCatalog(object){
                 comp.emit('build',data);
                 if(content() && enterWhenReady)cards();
             }
+            // Category ignores the end event for a second after build. A short
+            // local page can reach its last row sooner, with no second event.
+            if(typeof comp.builded_time==='number')comp.builded_time=0;
         }
         page(1,append);
     }
