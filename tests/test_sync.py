@@ -37,7 +37,7 @@ def main():
             return sync(data, origin, expected, route='external')
 
         def watch(stamp):
-            return dict(key='time:900', at=stamp, value=dict(time=100-stamp, duration=100, percent=100-stamp))
+            return dict(key='time:900', at=stamp, value=dict(time=100-stamp, duration=200, percent=(100-stamp)/2))
 
         with patch.multiple(b, PREVIEW=False, WEB_HOST=host, LAMPA_ORIGIN=url,
                             ORIGINS={url, client}, SYNC_ORIGIN=client, DB=db):

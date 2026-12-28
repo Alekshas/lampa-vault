@@ -805,6 +805,15 @@ class Test(unittest.TestCase):
         video=dict(status=1,currentPosition=463547,duration=1370154,path=url)
         return dict(status=200,video=dict(video,**kw))
 
+    def samples(self, path, final=463547):
+        return [self.point(path,currentPosition=final-offset*1000) for offset in (30,20,10,0)]
+
+    def watched(self, track, path, final=463547):
+        with patch('zidoo.monotonic',side_effect=[0,10,20,30]):
+            for sample in self.samples(path,final):
+                result=track.observe(sample)
+        return result
+
     def smb_fixture(self):
         setup=patch.multiple(b,ZIDOO_STATE='idle',ZIDOO_HOST='10.1.1.20',
                              ZIDOO_SMB_ROOT='/mnt/smb/nas#share/torrents/lampa')
@@ -871,26 +880,120 @@ class Test(unittest.TestCase):
     def test_smb_progress_auto_next_and_conflict(self):
         _, (a,c,d)=self.smb_fixture()
         track=b.new_tracker()
-        self.assertEqual(track.observe(self.point(a,currentPosition=1362000)),'tracking')
+        self.assertEqual(self.watched(track,a,1362000),'tracking')
         self.assertEqual(track.observe(self.point(c,status=0,duration=0,currentPosition=0)),'waiting')
-        self.assertEqual(track.observe(self.point(c,currentPosition=323000)),'tracking')
+        self.assertEqual(self.watched(track,c,323000),'tracking')
         hist=b.history(h)
         self.assertGreaterEqual(hist['0']['percent'],90)
         self.assertEqual(hist['2']['time'],323)
         b.progress(self.t,dict(id=2,rev=hist['2']['rev'],time=555,duration=1370,percent=0,action='save'))
         self.assertEqual(track.observe(self.point(c)),'conflict')
         self.assertEqual(b.history(h)['2']['time'],555)
-        self.assertEqual(track.observe(self.point(d)),'tracking')
+        self.assertEqual(self.watched(track,d),'tracking')
+
+    def test_preview_samples_skip_seeks_and_do_not_leak_to_next_file(self):
+        http,(smb,_,_) = self.smb_fixture()
+        for path in (smb,http[0]):
+            track = b.new_tracker()
+            old = b.history(h).get('0',{})
+            first = b.dispatch('progress',self.player_return(891,old.get('rev',0)))
+            with patch('zidoo.monotonic',side_effect=[0,5,6,11,12,17]):
+                for n in (0,5,1560,1565,2400,2405):
+                    track.observe(self.point(path,duration=3600000,currentPosition=n*1000))
+            track.observe(dict(status=806))
+            self.assertEqual(b.history(h)['0'],first)
+            with patch('zidoo.monotonic',side_effect=[0,10,20,25,30,40,50,59]):
+                for n in (0,10,20,25):
+                    track.observe(self.point(path,currentPosition=n*1000))
+                for n in (0,10,20,29):
+                    track.observe(self.point(http[2],currentPosition=n*1000))
+            track.observe(dict(status=806))
+            self.assertEqual(b.history(h),{'0':first})
+
+    def test_smb_counts_only_playing_intervals_across_pause_and_buffering(self):
+        _,(path,_,_) = self.smb_fixture()
+        track = b.new_tracker()
+        with patch('zidoo.monotonic') as clock:
+            def sample(now,position,playing=1):
+                clock.return_value=now
+                track.observe(self.point(path,currentPosition=position*1000,status=playing))
+            sample(0,0)
+            sample(5,5)
+            sample(6,905)          # Seek.
+            sample(11,910,0)       # Paused after 10 s of actual playback.
+            sample(61,910,0)
+            sample(71,920)
+            sample(81,920)         # Buffering.
+            sample(151,990)        # Missing polls.
+            sample(161,1000)
+            sample(170,1009)
+            self.assertFalse(b.history(h))
+            sample(171,1010,0)
+            self.assertEqual(b.history(h)['0']['time'],1010)
+
+    def test_completed_file_keeps_original_position_and_order_until_reset(self):
+        _,(path,next_path,_) = self.smb_fixture()
+        track = b.new_tracker()
+        self.watched(track,path,1260000)
+        first = b.history(h)['0']
+        self.assertGreaterEqual(first['percent'],90)
+        track.observe(self.point(path,currentPosition=1359000))
+        self.watched(track,next_path)
+        track.finish()
+        rows = b.history(h)
+        self.assertEqual(rows['0']['time'],1359)
+        self.assertGreater(rows['2']['rev'],rows['0']['rev'])
+        self.watched(track,path)
+        track.finish()
+        self.assertEqual(b.history(h),rows)
+        for pos in (43,1369):
+            event = self.player_return(pos,rows['0']['rev'])
+            event['zidooRev'] = rows['0']['rev']  # A client cannot claim the SMB session.
+            self.assertEqual(b.dispatch('progress',event),rows['0'])
+        self.assertEqual(b.history(h),rows)
+        b.dispatch('progress',dict(hash=h,id=0,rev=rows['0']['rev'],action='reset',time=0,duration=0,percent=0))
+        self.watched(track,path)
+        self.assertEqual(b.history(h)['0']['time'],463)
+
+    def test_first_play_can_finish_credits_but_replay_preserves_completion(self):
+        self.zidoo_files()
+        def save(session,seq,seconds,rev):
+            event = self.player_return(seconds,rev,session=session)
+            event['report'].update(seq=seq,started=12345)
+            return b.dispatch('progress',event)
+        first = save(30,1,1250,0)
+        final = save(30,2,1368,first['rev'])
+        self.assertEqual(final['time'],1368)
+        self.assertEqual(save(30,3,200,final['rev']),final)
+        self.assertEqual(save(31,1,1369,final['rev']),final)
+        self.assertEqual(save(31,2,1360,final['rev']),final)
+
+    def test_smb_alternate_cut_replay_only_applies_to_one_launch(self):
+        paths,(first,second,_) = self.smb_fixture()
+        old = b.dispatch('progress',self.player_return(310))
+        track = b.new_tracker()
+        with patch.object(b,'ACTIVE_TRACKER',track),patch.object(b,'open_smb',return_value=self.point(first)['video']), \
+                patch.object(b,'zidoo_request',return_value={'status':200}) as command:
+            b.zidoo_open(dict(url=paths[0],replay=True))
+            command.assert_called_once_with(b.ZIDOO_HOST,'/ZidooVideoPlay/seekTo?positon=0')
+            self.watched(track,first)
+            self.watched(track,second,580000)
+            self.assertEqual(b.history(h)['0'],old)
+            self.assertEqual(b.history(h)['2']['time'],580)
+            b.zidoo_open(dict(url=paths[0]))
+            command.assert_called_with(b.ZIDOO_HOST,'/ZidooVideoPlay/seekTo?positon=310000')
+            self.watched(track,first)
+            self.assertEqual(b.history(h)['0']['time'],463)
 
     def test_smb_restart_gap_and_native_next_without_launch(self):
         _, (a,c,_)=self.smb_fixture()
-        samples=[self.point(a,currentPosition=1362000),dict(status=806),dict(status=806),
-                 self.point(c,currentPosition=503000)]
+        samples=self.samples(a,1362000)+[dict(status=806),dict(status=806)]+self.samples(c,503000)
         with patch.object(b,'ZIDOO_WAKE') as wake,patch.object(b,'zidoo_status',side_effect=samples), \
+                patch('zidoo.monotonic',side_effect=[0,10,20,30,110,120,130,140]), \
                 patch.object(b,'zidoo_request') as control,patch.object(b,'INTERVAL',10):
-            wake.wait.side_effect=[False]*4+[KeyboardInterrupt]
+            wake.wait.side_effect=[False]*len(samples)+[KeyboardInterrupt]
             self.assertRaises(KeyboardInterrupt,b.zidoo_worker,b.ZIDOO_HOST)
-            self.assertEqual([x.args[0] for x in wake.wait.call_args_list],[0,10,10,60,10])
+            self.assertEqual([x.args[0] for x in wake.wait.call_args_list],[0,10,10,10,10,10,60,10,10,10,10])
             self.assertEqual(b.history(h)['2']['time'],503)
             self.assertEqual(b.history(h)['0']['percent'],99)
             control.assert_not_called()
@@ -898,10 +1001,11 @@ class Test(unittest.TestCase):
     def test_smb_discovery_recovers_after_outage(self):
         _, (a,_,_)=self.smb_fixture()
         with patch.object(b,'ZIDOO_WAKE') as wake,patch.object(b,'INTERVAL',10), \
-                patch.object(b,'zidoo_status',side_effect=[TimeoutError]*5+[self.point(a)]):
-            wake.wait.side_effect=[False]*6+[KeyboardInterrupt]
+                patch('zidoo.monotonic',side_effect=[0,10,20,30]), \
+                patch.object(b,'zidoo_status',side_effect=[TimeoutError]*5+self.samples(a)):
+            wake.wait.side_effect=[False]*9+[KeyboardInterrupt]
             self.assertRaises(KeyboardInterrupt,b.zidoo_worker,b.ZIDOO_HOST)
-            self.assertEqual([x.args[0] for x in wake.wait.call_args_list],[0,20,40,80,120,120,10])
+            self.assertEqual([x.args[0] for x in wake.wait.call_args_list],[0,20,40,80,120,120,10,10,10,10])
             self.assertEqual(b.history(h)['0']['time'],463)
 
     def test_smb_paused_restart_and_handoff(self):
@@ -912,7 +1016,7 @@ class Test(unittest.TestCase):
         track.observe(paused)
         track.observe(dict(status=806))
         self.assertEqual(b.history(h)['0'],first)
-        track.observe(self.point(a,currentPosition=498000))
+        self.watched(track,a,498000)
         track.observe(paused)
         latest=b.history(h)['0']
         self.assertEqual(latest['time'],503)
@@ -930,7 +1034,7 @@ class Test(unittest.TestCase):
         with patch.dict(self.fs[0],priority=0):
             self.assertEqual(track.observe(self.point(a)),'idle')
         self.assertFalse(b.history(h))
-        self.assertEqual(track.observe(self.point(a)),'tracking')
+        self.assertEqual(self.watched(track,a),'tracking')
         with patch.dict(self.fs[0],name=self.fs[1]['name']):
             self.assertRaises(b.Issue,track.observe,self.point(a,currentPosition=99000))
 
@@ -997,7 +1101,7 @@ class Test(unittest.TestCase):
             return track.observe(self.point(paths[i].replace('%20',' '),**kw))
         log=io.StringIO()
         with redirect_stdout(log):
-            self.assertEqual(sample(0),'tracking')
+            self.assertEqual(self.watched(track,paths[0].replace('%20',' ')),'tracking')
             first=b.history(h)['0']
             self.assertEqual((first['time'],first['duration'],first['percent']),(463,1370,34))
             for changes in ({},{'status':0,'currentPosition':500000},{'currentPosition':0},
@@ -1007,14 +1111,16 @@ class Test(unittest.TestCase):
             sample(0,currentPosition=270500)
             self.assertEqual(b.history(h)['0']['time'],270)
             sample(0,currentPosition=1300500)
-            sample(2,currentPosition=7654)
+            self.assertEqual(sample(2,currentPosition=7654),'waiting')
+            self.assertNotIn('2',b.history(h))
+            self.watched(track,paths[2],37654)
             self.assertEqual(track.observe(dict(status=806)),'idle')
         self.assertIn('source=zidoo',log.getvalue())
         self.assertNotIn(h,log.getvalue())
         self.assertNotIn(b.ticket(h,0),log.getvalue())
         row=b.dispatch('list',{})['items'][0]
         self.assertEqual(row['history']['0']['percent'],95)
-        self.assertEqual(row['history']['2']['time'],7)
+        self.assertEqual(row['history']['2']['time'],37)
         self.assertGreater(row['history']['2']['rev'],row['history']['0']['rev'])
         self.assertEqual(len(row['tracks']),3)
 
@@ -1028,7 +1134,7 @@ class Test(unittest.TestCase):
                        dict(duration=0),dict(duration=604800001),dict(currentPosition='12345')):
             self.assertRaises(b.Issue,tracker.observe,self.point(path,**change))
         with patch.dict(self.t,category='other'):
-            self.assertRaises(b.Issue,tracker.observe,self.point(path))
+            self.assertRaises(b.Issue,self.watched,tracker,path)
         with patch.dict(self.fs[0],priority=0):
             self.assertRaises(b.Issue,tracker.observe,self.point(path))
         self.assertFalse(b.history(h))
@@ -1040,7 +1146,7 @@ class Test(unittest.TestCase):
         def xiaomi(i,rev,seconds):
             return b.dispatch('progress',dict(hash=h,id=i,rev=rev,action='save',time=seconds,
                 percent=15,duration=1370,report=dict(source='timeline',session=731,episode=i+1)))
-        tracker.observe(self.point(paths[0]))
+        self.watched(tracker,paths[0])
         other=xiaomi(2,0,180)
         tracker.observe(self.point(paths[0],currentPosition=480000))
         self.assertEqual(b.history(h)['2'],other)
@@ -1049,7 +1155,7 @@ class Test(unittest.TestCase):
         self.assertEqual(b.history(h)['0'],current)
         tracker.observe(dict(status=806))
         self.assertEqual(b.history(h)['0']['time'],500)
-        tracker.observe(self.point(paths[0],currentPosition=600000))
+        self.watched(tracker,paths[0],600000)
         reset=b.dispatch('progress',dict(hash=h,id=0,rev=b.history(h)['0']['rev'],
                          time=0,duration=0,percent=0,action='reset'))
         self.assertEqual(tracker.observe(self.point(paths[0],currentPosition=610000)),'conflict')
@@ -1065,7 +1171,7 @@ class Test(unittest.TestCase):
         http,(smb,_,_) = self.smb_fixture()
         for path in (http[0],smb):
             track = b.new_tracker()
-            track.observe(self.point(path,currentPosition=498000))
+            self.watched(track,path,498000)
             d = self.player_return(643,b.history(h)['0']['rev'])
             with patch.object(b,'ACTIVE_TRACKER',track),patch.object(b,'zidoo_status',side_effect=TimeoutError):
                 b.sync_before_return(d)
@@ -1073,7 +1179,7 @@ class Test(unittest.TestCase):
             track.observe(self.point(path,status=0,currentPosition=503000))
             track.observe(dict(status=806))
             self.assertEqual(b.history(h)['0'],latest)
-            track.observe(self.point(path,currentPosition=309000))
+            self.watched(track,path,309000)
             self.assertEqual(b.history(h)['0']['time'],309)
 
     def test_lost_ack_extends_only_the_same_uninterrupted_session(self):
@@ -1098,7 +1204,7 @@ class Test(unittest.TestCase):
     def test_return_after_zidoo_exit_wins_even_if_shorter(self):
         _, (a,_,_)=self.smb_fixture()
         track=b.new_tracker()
-        track.observe(self.point(a,currentPosition=499000))
+        self.watched(track,a,499000)
         launch_rev=b.history(h)['0']['rev']
         track.observe(self.point(a,currentPosition=1000000))
         track.observe(dict(status=806))
@@ -1111,15 +1217,17 @@ class Test(unittest.TestCase):
     def test_return_during_smb_then_zidoo_exits_first_episode(self):
         _, (a,c,_)=self.smb_fixture()
         track=b.new_tracker()
-        track.observe(self.point(a,currentPosition=370000))
+        self.watched(track,a,370000)
         exit_point=b.dispatch('progress',self.player_return(1020))
         track.observe(self.point(a,currentPosition=400000))
         track.observe(self.point(a,status=0,currentPosition=403000))
         self.assertEqual(b.history(h)['0'],exit_point)
         track.observe(self.point(c,currentPosition=8800))
+        self.assertNotIn('2',b.history(h))
+        self.watched(track,c,38800)
         rows=b.history(h)
         self.assertEqual(rows['0']['time'],400)
-        self.assertEqual(rows['2']['time'],8)
+        self.assertEqual(rows['2']['time'],38)
         self.assertGreater(rows['2']['rev'],rows['0']['rev'])
         b.init_history()
         self.assertEqual(b.history(h),rows)
@@ -1127,7 +1235,7 @@ class Test(unittest.TestCase):
     def test_exit_without_another_zidoo_tick(self):
         path=self.zidoo_files()[0]
         track=b.new_tracker()
-        track.observe(self.point(path))
+        self.watched(track,path)
         b.dispatch('progress',self.player_return(1000))
         track.observe(dict(status=806))
         final=b.history(h)['0']
@@ -1138,7 +1246,7 @@ class Test(unittest.TestCase):
     def test_close_between_polls_is_seen_before_android_return(self):
         _, (a,_,_)=self.smb_fixture()
         track=b.ACTIVE_TRACKER=b.new_tracker()
-        track.observe(self.point(a))
+        self.watched(track,a)
         d=self.player_return(960)
         with patch.object(b,'zidoo_status',return_value=dict(status=806)) as poll:
             b.sync_before_return(dict(d,id=3))
@@ -1155,7 +1263,7 @@ class Test(unittest.TestCase):
     def test_timeout_during_return_is_not_an_exit(self):
         _, (a,_,_)=self.smb_fixture()
         track=b.ACTIVE_TRACKER=b.new_tracker()
-        track.observe(self.point(a))
+        self.watched(track,a)
         d=self.player_return(1020)
         with patch.object(b,'zidoo_status',side_effect=TimeoutError):
             b.sync_before_return(d)
@@ -1219,8 +1327,7 @@ class Test(unittest.TestCase):
 
     def test_zidoo_worker_recovers(self):
         paths=self.zidoo_files()
-        samples=iter([dict(status=806),TimeoutError(),self.point(paths[0]),
-                      self.point(paths[0],currentPosition=468000)])
+        samples=iter([dict(status=806),TimeoutError()]+self.samples(paths[0],468000))
         def poll(host):
             self.assertFalse(b.LOCK.locked())
             item=next(samples)
@@ -1228,11 +1335,12 @@ class Test(unittest.TestCase):
                 raise item
             return item
         with patch.object(b,'ZIDOO_STATE','idle'),patch.object(b,'zidoo_status',side_effect=poll), \
+             patch('zidoo.monotonic',side_effect=[0,10,20,30]), \
              patch.object(b,'ZIDOO_WAKE') as wake,patch.object(b,'INTERVAL',10):
-            wake.wait.side_effect=[True,False,False,False,KeyboardInterrupt]
+            wake.wait.side_effect=[True]+[False]*5+[KeyboardInterrupt]
             self.assertRaises(KeyboardInterrupt,b.zidoo_worker,'10.0.0.5')
             self.assertEqual(b.ZIDOO_STATE,'tracking')
-            self.assertEqual([x.args[0] for x in wake.wait.call_args_list],[None,10,20,10,10])
+            self.assertEqual([x.args[0] for x in wake.wait.call_args_list],[None,10,20,10,10,10,10])
             self.assertEqual(b.history(h)['0']['time'],468)
 
     def test_zidoo_config(self):

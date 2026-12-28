@@ -15,6 +15,86 @@ function writeProgress(t,f,action,p,done,fail,originInfo){
     },fail);
 }
 var activePlay=null, webTimelines=null, subscribed=null, applying=0;
+var watchClock=null, watchMinimum=30000, pendingHistory=null;
+function wallElapsed(start,end){
+    return !!start && (end || Date.now())-start>=watchMinimum;
+}
+// PlayerVideo gives continuous positions. The Timeline alone can jump
+// straight from 00:05 to 40:00 when someone compares audio tracks.
+function installWatchClock(){
+    var events=L.PlayerVideo && L.PlayerVideo.listener;
+    if(!events || !events.follow)return;
+    function interrupt(){if(watchClock)watchClock.sample=null;}
+    ['pause','play','rewind','ended'].forEach(function(event){events.follow(event,interrupt);});
+    events.follow('timeupdate',function(e){
+        var clock=watchClock;
+        if(!clock || clock.external || clock.ready || !e || !isFinite(e.current) || e.current<0 ||
+           !isFinite(e.duration) || e.duration<=0 || e.current>e.duration)return;
+        if(clock.timeline.stop_recording || clock.timeline.waiting_for_user){interrupt();return;}
+        var now=window.performance && window.performance.now?window.performance.now():Date.now();
+        var prev=clock.sample;
+        clock.sample={at:now,position:e.current};
+        if(!prev)return;
+        var elapsed=now-prev.at, advance=(e.current-prev.position)*1000;
+        if(elapsed>0 && elapsed<=3500 && advance>0 && advance<=elapsed*2+250)
+            clock.watched+=Math.min(elapsed,advance);
+        if(clock.watched>=watchMinimum){
+            clock.ready=true;
+            if(!clock.replay && vaultLocal()){
+                confirmHistory(clock.card);
+                // Native Lampa's next periodic save may still be 90 s away.
+                if(clock.timeline.handler)
+                    clock.timeline.handler(Math.round(e.current/e.duration*100),e.current,e.duration);
+            }
+        }
+    });
+}
+function confirmHistory(card){
+    if(!card || !vaultLocal() || !L.Favorite || !L.Favorite.add)return;
+    L.Favorite.add('history',card,0);
+}
+function takeHistory(data){
+    var held=pendingHistory;
+    pendingHistory=null;
+    if(!held || !data || Date.now()-held.at>120000 ||
+       held.torrent && (!data.continue_play || held.torrent!==data.torrent_hash))return;
+    var active=L.Activity && L.Activity.active && L.Activity.active();
+    var src=renderedTorrents && renderedTorrents.get(data);
+    var movie=data.card || src && src.movie || active && (active.movie || active.card);
+    if(movie && movieKey(movie)===movieKey(held.card))return held.card;
+}
+function startWatchClock(data,external){
+    if(watchClock && watchClock.restore)watchClock.restore();
+    watchClock=null;
+    if(!data || !vaultLocal())return;
+    var tl=data.timeline, hash=tl && String(tl.hash);
+    var play=hash && activePlay && activePlay.byHash[hash] && activePlay ||
+        (!external && data.continue_play && webTimelines && webTimelines.get(tl));
+    var video=L.PlayerVideo && L.PlayerVideo.listener;
+    if(external && play){
+        play.externalAt=Date.now();
+        if(play.resume){play.resume.externalAt=play.externalAt;saveReturn(play.resume);}
+    }
+    if(!tl || tl.profile>0 || !external && !(video && video.follow))return;
+    var old=L.Storage && L.Storage.get && (L.Storage.get('file_view','{}')||{})[hash];
+    var clock=watchClock={hash:hash,timeline:tl,torrent:data.torrent_hash,external:external,
+        at:Date.now(),watched:0,card:takeHistory(data),
+        replay:finished(tl) || !!(old && finished(old)),before:old && Object.assign({},old)};
+    if(!external && !play && typeof tl.handler==='function'){
+        // Native Lampa saves synchronously before its destroy event. Keep a
+        // preview out of local storage as well as the shared Vault profile.
+        var handler=tl.handler;
+        tl.handler=function(){
+            if(watchClock===clock && (!clock.ready || clock.replay))return;
+            return handler.apply(this,arguments);
+        };
+        clock.restore=function(){tl.handler=handler;};
+    }
+}
+function allowPoint(play,hash){
+    if(play.externalAt)return wallElapsed(play.externalAt,play.returnedAt);
+    return !watchClock || watchClock.hash!==hash || watchClock.external || watchClock.ready;
+}
 function forgetPlaylist(){
     if(activePlay && activePlay.resume)saveReturn(null);
     activePlay=null;
@@ -55,6 +135,8 @@ function subscribeTimeline(){
 }
 function visibleAgain(){
     if(!document.hidden){
+        if(watchClock && watchClock.external && watchClock.hidden && !watchClock.returnedAt)
+            watchClock.returnedAt=Date.now();
         // The grid and profile have their own visibility handlers.
         idle.lastInput=Date.now();
         idle.ticks=0;
@@ -62,12 +144,16 @@ function visibleAgain(){
         var fromSmb=smbStarted;
         smbStarted=false;
         refresh(fromSmb ? invalidate : null);
-    }
+    }else if(watchClock && watchClock.external)watchClock.hidden=true;
     var play=activePlay;
     if(!play)return;
     if(document.hidden){play.hidden=true;return;}
     if(!play.hidden)return;
     play.hidden=false;
+    if(play.externalAt && !play.returnedAt){
+        play.returnedAt=Date.now();
+        if(play.resume){play.resume.returnedAt=play.returnedAt;saveReturn(play.resume);}
+    }
     trace(play,'visible');
     // A registered Android listener does not guarantee a callback after standby.
     // Give a normal result priority and compare each entry in playlist order.
@@ -113,7 +199,9 @@ function recoverAndroid(){
     try{savedPlay=L.Storage.get(returnSlot,'{}');}catch(e){return;}
     if(!savedPlay || !Array.isArray(savedPlay.entries) || !L.Utils || !L.Utils.hash)return;
     savedPlay.entries.forEach(function(entry){
-        if(!entry || !entry.point || !/^[a-f0-9]{40}$/.test(entry.hash) ||
+        if(!entry || !entry.point || entry.replay || finished(entry.point) ||
+            (savedPlay.externalAt && !wallElapsed(savedPlay.externalAt,savedPlay.returnedAt)) ||
+            !/^[a-f0-9]{40}$/.test(entry.hash) ||
             typeof entry.id!=='number' || typeof entry.rev!=='number')return;
         if(deferred.some(function(d){return d.hash===entry.hash && d.id===entry.id;}))return;
         var hash=String(L.Utils.hash(timelinePrefix+entry.hash+'/'+entry.id));
@@ -132,7 +220,7 @@ function syncTimeline(t,f,restart){
     if(!L.Timeline || !L.Timeline.view || !L.Utils || !L.Utils.hash)return;
     var hash=L.Utils.hash(timelinePrefix+t.hash+'/'+f.id), tl=L.Timeline.view(hash), p=saved(t,f);
     var time=finished(p)?0:p.time, percent=finished(p)?100:p.percent;
-    if(restart)time=percent=0;
+    if(restart && !finished(p))time=percent=0;
     // The Android bridge re-reads Timeline.view(hash) immediately before opening ViMu.
     if(tl.time!==time || tl.percent!==percent || tl.duration!==p.duration){
         applying++;
@@ -186,6 +274,16 @@ function retryProgress(){
         else finish();
     });
 }
+// Refreshing the active Lampa row can close its player. Delay redraw until
+// the last destroy in a playlist, including a save at the 30-second mark.
+var pendingPlaybackRefresh=false;
+function playbackRefresh(){
+    pendingPlaybackRefresh=idle.playing;
+    if(!pendingPlaybackRefresh)refresh(function(){
+        if(idle.playing)pendingPlaybackRefresh=true;
+        else invalidate();
+    });
+}
 // Serialize writes so Android's auto-completed episodes precede the current episode.
 function flushPlay(play){
     if(play.busy || !play.queue.length)return;
@@ -209,7 +307,7 @@ function flushPlay(play){
         acknowledge(job.pending);
         play.busy=false;
         if(play.queue.length)flushPlay(play);
-        else refresh(function(){invalidate();});
+        else playbackRefresh();
     },function(msg,temporary){
         liveWrites--;
         play.busy=false;
@@ -219,7 +317,7 @@ function flushPlay(play){
         refresh();flushPlay(play);
     },job.report);
 }
-function playbackTimeline(t,f,play,episode,restart){
+function playbackTimeline(t,f,play,episode,restart,replay){
     if(!play.started)play.started=Date.now();
     var tl;
     try{tl=syncTimeline(t,f,restart);}catch(e){note('Не удалось прочитать таймкод Lampa');}
@@ -228,10 +326,10 @@ function playbackTimeline(t,f,play,episode,restart){
     var last=normalized(tl.percent,tl.time,tl.duration);
     var initial=last;
     receive.profile=tl.profile||0;
-    receive.entry={hash:t.hash,id:f.id,rev:saved(t,f).rev,profile:receive.profile,
+    receive.entry={hash:t.hash,id:f.id,rev:saved(t,f).rev,profile:receive.profile,replay:replay,
         timeline:hash,point:initial,episode:episode};
     function receive(percent,time,duration,source){
-        if(activePlay!==play || applying)return;
+        if(activePlay!==play || applying || replay || !allowPoint(play,hash))return;
         var next=normalized(percent,time,duration);
         if(!started(next)){
             if(source!=='view' && !play.empty){play.empty=true;trace(play,'empty');}
@@ -261,7 +359,7 @@ function playbackTimeline(t,f,play,episode,restart){
         play.tracked++;
     }
     tl.handler=function(percent,time,duration){
-        if(activePlay!==play)return;
+        if(activePlay!==play || replay || !allowPoint(play,hash))return;
         var next=normalized(percent,time,duration);
         if(started(next) && nativeHandler){
             applying++;
@@ -391,9 +489,37 @@ function playSelection(item,playlist,where,t,files,owners,restart,current){
         launch();
     },fail);
 }
+// A replay of another cut must not displace a later episode. Never match
+// unnamed videos across releases. A newer explicit zero unlocks the episode.
+function replayFlags(t,files,owners){
+    var points=Object.create(null), series=t.key && t.key.indexOf('ln-tv-')===0;
+    var rows=series?fileMatches(t.key).slice():[];
+    var fresh=Object.create(null);
+    (owners || [t]).forEach(function(task){fresh[task.hash]=task;});
+    Object.keys(fresh).forEach(function(hash){rows.push(fresh[hash]);});
+    function identity(task,file){
+        if(!series)return;
+        var slot=episodeSlot(task,file);
+        if(slot.episode && slot.season>=0)return slot.season+':'+slot.episode;
+    }
+    if(series)rows.forEach(function(task){
+        var current=fresh[task.hash] || task;
+        watchTracks(task).forEach(function(file){
+            var p=saved(current,file);
+            if(!p.rev)return;
+            var id=identity(task,file);
+            if(id && (!points[id] || points[id].rev<p.rev))points[id]=p;
+        });
+    });
+    return files.map(function(f,i){
+        var task=owners?owners[i]:t, own=saved(task,f);
+        return finished(own) || finished(points[identity(task,f)] || {});
+    });
+}
 function playReady(item,playlist,where,t,files,owners,restart,online){
     openingSeries++;
     var index=playlist.indexOf(item), owner=owners?owners[index]:t;
+    var replays=replayFlags(t,files,owners);
     forgetPlaylist();
     if(!online && useSmb(owner)){
         back(where);
@@ -401,7 +527,7 @@ function playReady(item,playlist,where,t,files,owners,restart,online){
         smbBusy=true;
         smbStarted=true;
         note('Открываю на Zidoo по SMB…');
-        call('zidoo',{url:files[index].url,restart:restart || undefined},function(){
+        call('zidoo',{url:files[index].url,restart:restart || undefined,replay:replays[index] || undefined},function(){
             smbBusy=false;
         },function(msg){
             smbBusy=smbStarted=false;
@@ -423,7 +549,8 @@ function playReady(item,playlist,where,t,files,owners,restart,online){
         // Timeline callbacks can outlive the grid. Do not retain file lists or signed URLs.
         var task=owners?owners[i]:t;
         if(!play.owners[task.hash])play.owners[task.hash]={hash:task.hash,history:task.history||{}};
-        var tl=playbackTimeline(play.owners[task.hash],{id:files[i].id},play,entry.episode,restart && entry===item);
+        var tl=playbackTimeline(play.owners[task.hash],{id:files[i].id},play,entry.episode,
+            (restart && entry===item) || replays[i],replays[i]);
         if(tl){
             entry.timeline=tl;
             if(webTimelines)webTimelines.set(tl,play);

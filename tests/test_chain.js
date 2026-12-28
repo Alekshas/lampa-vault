@@ -34,6 +34,7 @@ class Wire {
 async function settle(){while(pending.length)await Promise.all(pending.splice(0))}
 async function session(source,model,origin=client,link={}){
   let api,update,play,queue;
+  const clock=class extends Date {static now(){return Date.now()+(link.elapsed||0)}};
   const events={};
   const L={Activity:{},Menu:{addButton(){}},Listener:{follow(){}},Controller:{toggle(){}},Noty:{show(){}},
       Player:{listener:{follow:(n,fn)=>events[n]=fn},play(v){play=v},playlist(v){queue=v}},Utils:{hash:x=>x},
@@ -43,7 +44,7 @@ async function session(source,model,origin=client,link={}){
     set:(k,v)=>link.mem[k]=structuredClone(v)};
   function XMLHttpRequest(){return new Wire(origin,link)}
   vm.runInNewContext(instrument(source,'expose({call,playSelection,seasonQueue,seasonGroups});'),
-    {window,document:{addEventListener(){}},XMLHttpRequest,location:new URL(origin),setInterval(){},expose(v){api=v}});
+    {window,Date:clock,document:{addEventListener(){}},XMLHttpRequest,location:new URL(origin),setInterval(){},expose(v){api=v}});
   await settle();
   const t=await new Promise((ok,fail)=>api.call('files',{hash},ok,fail));
   const g=api.seasonGroups([t])[0], q=api.seasonQueue(g,g.items[5].best,'Demo');
@@ -56,11 +57,15 @@ async function session(source,model,origin=client,link={}){
   }
   assert.equal(play.episode,6);assert.equal(queue.length,24);
   assert.ok(play.url.startsWith(server+'/_nas/play/'+hash+'/5/'));
-  if(model.includes('Xiaomi'))return {resume:play.timeline.time,exit:async (time,episode=play.episode)=>{
+  if(model.includes('Xiaomi')){
+    events.external(play);
+    link.elapsed=(link.elapsed||0)+(link.short?14000:35000);
+    return {resume:play.timeline.time,exit:async (time,episode=play.episode)=>{
     const entry=queue.find(item=>item.episode===episode);
     update({data:{hash:entry.timeline.hash,road:{percent:Math.round(100*time/1440),time,duration:1440}}});
     await settle();
   }};
+  }
   assert.equal(queue,play.playlist);
   assert.equal(queue[5].timeline,play.timeline);
   queue.forEach((entry,i)=>{
@@ -91,6 +96,9 @@ async function checkStream(entry,origin){
   const xiaomi=()=>session(js,'Android Xiaomi Mi Box');
   const web=(origin=server)=>session(js,'Mozilla/5.0 (Macintosh)',origin);
   await (await xiaomi()).exit(301);
+  const sample=await session(js,'Android Xiaomi Mi Box',client,{short:true});
+  await sample.exit(1010);
+  assert.equal((await web()).resume,301,'a 14-second preview with a large seek overwrote the earlier exit');
   await session(js,'Android Z9X 8K');
 
   // All three players opened at 05:01, before the first SMB poll.
@@ -160,6 +168,9 @@ async function checkStream(entry,origin){
   assert.equal(reopened.resume,0);
   assert.equal(reopened.queue[6].timeline.time,73);
   assert.equal(reopened.queue[7].timeline.time,0);
+  webSave(reopened.play,720);
+  await settle();
+  assert.equal((await web()).play.timeline.percent,100,'rewatch lost completed status');
   const link={mem:{}}, reconnect=()=>session(js,'Android Xiaomi Mi Box',client,link);
   let box=await reconnect();
   link.offline=true;

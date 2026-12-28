@@ -2,6 +2,18 @@
 // Android can deliver a result before appready, after Lampa has lost the original
 // callback. Keep only the numeric result until the local profile is ready.
 var pendingAndroid=[], externalReturn;
+// Lampa writes file_view before it signals a Timeline update. Undo only the
+// matching unconfirmed result, never a later sync or a manual reset.
+function undoPreview(hash,road,before,updated){
+    var viewed=L.Storage.get('file_view','{}')||{}, current=viewed[hash];
+    if(!current || current.profile>0 || (current.updated||0)!==(updated||0) ||
+       !samePoint(current,road))return;
+    if(before && started(before))viewed[hash]=before;
+    else delete viewed[hash];
+    applying++;
+    try{L.Storage.set('file_view',viewed,true);L.Timeline.read(true);}
+    finally{applying--;}
+}
 function watchAndroidReturn(){
     if(!config || config.syncOrigin!==page || !L.Android || typeof L.Android.timeCall!=='function')return;
     var original=L.Android.timeCall;
@@ -64,7 +76,7 @@ function externalPlayer(stamp,savePoint){
                 updated:old.updated||0,before:normalized(old.percent,old.time,old.duration)};
         });
         if(!items[hash]){report('unmatched');return;}
-        store({at:stamp(),items:items});
+        store({at:stamp(),started:Date.now(),items:items,history:takeHistory(data)});
         waiting=true;
         report('launch');
     }
@@ -78,6 +90,8 @@ function externalPlayer(stamp,savePoint){
     }
     function consumed(hash){
         if(!entry(hash))return;
+        var card=session.history;
+        delete session.history;
         waiting=false;
         delete session.items[hash];
         // Android can report several episodes in one batch. Do not retain an
@@ -85,6 +99,21 @@ function externalPlayer(stamp,savePoint){
         session.until=stamp()+60000;
         store(Object.keys(session.items).length?session:null);
         report('result');
+        confirmHistory(card);
+    }
+    function preview(hash,road){
+        var item=entry(hash);
+        if(!item || !road || vaultPointMismatch(road,item) || !(road.time || road.percent))return false;
+        if(!finished(item.before) && wallElapsed(session.started || session.at,session.returnedAt))return false;
+        if(!session.returnedAt){
+            session.returnedAt=Date.now();
+            session.until=stamp()+60000;
+            store(session);
+        }
+        var old=vaultLinkedPoint(item,item.before);
+        old.updated=item.updated;
+        undoPreview(hash,road,old,item.updated);
+        return true;
     }
     function recover(hash,road,silent){
         var item=entry(hash);
@@ -93,7 +122,7 @@ function externalPlayer(stamp,savePoint){
         if(vaultPointMismatch(local,item) || local && local.updated && local.updated!==item.updated)return;
         if(!(road.time>0 && road.duration>0 && road.time<=road.duration && road.duration<=604800))return;
         var point=normalized(road.percent,road.time,road.duration);
-        if(silent && samePoint(point,item.before))return;
+        if(silent && samePoint(point,item.before) || preview(hash,road))return;
         // The launch date, not the restart date, fences off newer edits on another device.
         if(savePoint(hash,vaultLinkedPoint(item,point),session.at))consumed(hash);
     }
@@ -105,6 +134,7 @@ function externalPlayer(stamp,savePoint){
         if(!valid())return;
         var current=session;
         if(!current.until){
+            current.returnedAt=Date.now();
             current.until=stamp()+60000;
             store(current);
         }
@@ -139,5 +169,5 @@ function externalPlayer(stamp,savePoint){
         if(session)inspect();
     }else if(session && session.at)store(null);
     pendingAndroid=[];
-    return {result:result,consumed:consumed,entry:entry};
+    return {result:result,consumed:consumed,entry:entry,preview:preview};
 }

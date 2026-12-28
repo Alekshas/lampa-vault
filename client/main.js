@@ -55,10 +55,15 @@ function setup(){
     document.addEventListener('visibilitychange',visibleAgain);
     if(L.Player && L.Player.listener && L.Player.listener.follow){
         // Only the internal player emits start. ViMu may report points after return.
-        L.Player.listener.follow('external',function(data){vaultOnlineStart(data,true);});
+        installWatchClock();
+        L.Player.listener.follow('external',function(data){
+            vaultOnlineStart(data,true);
+            startWatchClock(data,true);
+        });
         L.Listener.follow('torrent_file',vaultTorrentEntered);
         L.Player.listener.follow('start',function(data){
             vaultOnlineStart(data);
+            startWatchClock(data,false);
             idle.playing=true;
             activeAgain();
             if(activePlay && activePlay.resume){
@@ -78,9 +83,19 @@ function setup(){
             if(activePlay)activePlay.internal=true;
         });
         L.Player.listener.follow('destroy',function(){
+            // Lampa adds the title only on the initial selection. If it was
+            // skipped, the next item must earn its own 30 seconds.
+            if(watchClock && !watchClock.external && watchClock.torrent && watchClock.card &&
+               (!watchClock.ready || watchClock.replay))
+                pendingHistory={card:watchClock.card,torrent:watchClock.torrent,at:Date.now()};
+            if(watchClock && watchClock.restore)watchClock.restore();
+            watchClock=null;
             idle.playing=false;
             activeAgain();
             if(activePlay && activePlay.internal)activePlay=null;
+            if(pendingPlaybackRefresh)setTimeout(function(){
+                if(pendingPlaybackRefresh && !idle.playing)playbackRefresh();
+            },0);
         });
     }
     try{resumeAccent(Number(L.Storage.get('ln2_palette','0')));}catch(e){resumeAccent(0);}

@@ -895,10 +895,13 @@ def zidoo_open(d):
                     ACTIVE_TRACKER.finish()
                 with LOCK:
                     saved = history(h).get(str(i), {})
+                # Another cut of this episode may already have been watched.
+                # The hint is limited to this launch and never resets storage.
+                replay = d.get('replay') is True
                 if ACTIVE_TRACKER:
-                    ACTIVE_TRACKER.begin((h,i), path, saved)
+                    ACTIVE_TRACKER.begin((h,i), path, saved, replay=replay)
                 ZIDOO_WAKE.set()
-                seek_smb(ZIDOO_HOST, video, saved, d.get('restart') is True, zidoo_request)
+                seek_smb(ZIDOO_HOST, video, saved, replay or d.get('restart') is True, zidoo_request)
                 print('NAS Zidoo SMB opened file',i,flush=True)
                 return dict(ok=True)
             except (OSError, http.client.HTTPException, ValueError):
@@ -943,7 +946,7 @@ def save_zidoo(h, point, expected_name):
 
 def new_tracker():
     return Tracker(LOCK, ZIDOO_SMB_ROOT, zidoo_point, history,
-                   partial(store.checkpoint, DB), save_zidoo)
+                   partial(store.checkpoint, DB), save_zidoo, INTERVAL)
 
 # Only the worker owns a live tracker. A player return on the same file
 # can arrive between two polls, after Zidoo has already closed.

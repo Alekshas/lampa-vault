@@ -218,6 +218,15 @@ def home_sync(path, d):
                 if not seed and old[0]<=since and payload!=old[2]:
                     corrections.append([key,json.loads(old[2]) if old[2] else None])
                 continue
+            elif old and key.startswith('time:') and old[2]:
+                # The native Timeline carries no session identity. Preserve a
+                # finished point until an explicit zero, never on a seed import.
+                prior = json.loads(old[2])
+                point = json.loads(payload)
+                if prior.get('percent',0) >= 90 and (seed or point['time'] or point['percent']):
+                    if not seed and old[0] <= since:
+                        corrections.append([key,prior])
+                    continue
             db.execute('INSERT OR REPLACE INTO home_sync(item,changed,payload) VALUES(?,?,?)',
                        (key,stamp,payload))
         if seed:
@@ -335,6 +344,12 @@ def save(path, h, i, rev, d, report, zidoo, tag):
         follows = chain and rev >= chain[1]
         if current!=rev and not ((live or follows) and manual_revision(db,h,i)<=rev<current):
             raise Conflict('Прогресс изменился на другом устройстве. Откройте список заново.')
+        if old and old[3] >= 90 and d['action']!='reset':
+            # Only the player that crossed the finish threshold may advance
+            # through the credits. A replay must not reorder the library.
+            owner = follows or (zidoo and d.get('zidooRev') == current)
+            if not owner or length != old[2] or s <= old[1] or pct < old[3]:
+                return dict(rev=current,time=old[1],duration=old[2],percent=old[3])
         new = db.execute('INSERT OR REPLACE INTO progress(torrent,file,seconds,duration,percent) VALUES(?,?,?,?,?)',
                          (h,i,s,length,pct)).lastrowid
         if seq is not None:

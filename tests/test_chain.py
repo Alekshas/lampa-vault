@@ -19,6 +19,10 @@ def main():
         return base+'/'+key+'/'+file(i)
     def point(i,ms):
         return dict(status=200,video=dict(path=path(i),status=1,currentPosition=ms,duration=1440000))
+    def watched(track,i,ms):
+        with patch('zidoo.monotonic',side_effect=[0,10,20,30]):
+            for offset in (30,20,10,0):
+                track.observe(point(i,ms-offset*1000))
     def catalog(route):
         if route.startswith('info?'):
             return [dict(name='Demo',hash=key,size=144,progress=1,state='uploading',dlspeed=0,
@@ -43,7 +47,7 @@ def main():
             if self.path=='/fixture/playing':
                 assert b.history(key)['5']['time']==301
                 status=point(5,310000)
-                tracker.observe(status)
+                watched(tracker,5,310000)
                 assert b.history(key)['5']['time']==310
             elif self.path=='/fixture/progress':
                 status=point(5,480000)
@@ -85,8 +89,8 @@ def main():
             print('PASS web stream authorization, resume, rewind, Android exits and E06 -> E07 callbacks')
             watch=b.new_tracker()
             # Use two untouched files so the web completion cannot mask a failed SMB save.
-            watch.observe(point(7,1439000))
-            watch.observe(point(8,702000))
+            watched(watch,7,1439000)
+            watched(watch,8,702000)
             assert b.history(key)['7']['percent']==100
             assert b.history(key)['8']['time']==702
             print('PASS 24 episodes, Xiaomi -> Zidoo SMB resume, SMB E08 -> E09 at 11:42')

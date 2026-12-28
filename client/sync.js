@@ -27,7 +27,22 @@ function homeSync(){
     if(typeof add==='function'){
         try{
             L.Favorite.add=function(type,card,limit){
-                if(type==='history' && limit && vaultLocal())arguments[2]=0;
+                if(type==='history' && limit && vaultLocal()){
+                    arguments[2]=0;
+                    var active=L.Activity && L.Activity.active && L.Activity.active();
+                    // The native torrent picker adds history before opening
+                    // the player. Keep only the public movie fields until play.
+                    if(active && active.component==='torrents' && vaultKnown(card) &&
+                       movieKey(active.movie)===movieKey(card) && (L.PlayerVideo && L.PlayerVideo.listener ||
+                       L.Android && L.Android.openPlayer)){
+                        var history=favorite(type,card,false,stamp());
+                        if(history){
+                            pendingHistory={card:Object.assign({id:card.id,media_type:movieKey(card).split('-')[1]},
+                                history.value),at:Date.now()};
+                            return;
+                        }
+                    }
+                }
                 return add.apply(this,arguments);
             };
         }catch(e){ /* Some Lampa builds expose a read-only API. */ }
@@ -273,8 +288,19 @@ function homeSync(){
     L.Listener.follow('state:changed',function(e){
         if(merging || applying || e.reason!=='update' || !local())return;
         if(e.target==='timeline' && e.data){
-            var hash=e.data.hash, item=timeline(hash,vaultOnlinePoint(hash,e.data.road),stamp());
-            if(item && externalReturn && externalReturn.entry(hash) && item.value.card)item.external=true;
+            var hash=e.data.hash, road=e.data.road, item=timeline(hash,vaultOnlinePoint(hash,road),stamp());
+            if(item && externalReturn && externalReturn.entry(hash) && item.value.card){
+                if(externalReturn.preview(hash,road))return;
+                item.external=true;
+            }else if(item && watchClock && watchClock.external && watchClock.hash===String(hash) &&
+                (!watchClock.returnedAt || Date.now()-watchClock.returnedAt<60000) && (road.time || road.percent)){
+                if(watchClock.replay || !wallElapsed(watchClock.at,watchClock.returnedAt)){
+                    undoPreview(hash,road,watchClock.before,watchClock.before && watchClock.before.updated);
+                    return;
+                }
+                confirmHistory(watchClock.card);
+                watchClock.card=null;
+            }
             if(enqueue(item) && item.external)externalReturn.consumed(hash);
         }
         if(e.target==='favorite')enqueue(favorite(e.type,e.card,e.method==='remove',stamp()));

@@ -195,6 +195,39 @@ function mockElements(created){
     console.log('Grid capture, native menu isolation, teardown, compact confirmation, focus, stale replies and single delete OK');
 }
 let f=fs.readFileSync('plugin.js','utf8');
+{
+    let ms=0,open;
+    const events={},writes=[];
+    vm.runInNewContext(instrument(f,'L=window.Lampa;installWatchClock();expose(startWatchClock);',true),{
+        location:{},expose(fn){open=fn},window:{performance:{now:()=>ms},
+            Lampa:{PlayerVideo:{listener:{follow:(key,handler)=>events[key]=handler}}}}
+    });
+    const launch=(percent=0)=>{
+        const timeline={hash:55,percent,handler:(_p,t)=>writes.push(t)};
+        open({timeline},false);
+        return t=>timeline.handler(45,t,3600);
+    };
+    const samples=(from,seconds)=>{
+        for(let i=0;i<=seconds;i++){
+            if(i)ms+=1000;
+            events.timeupdate({current:from+i,duration:3600});
+        }
+    };
+    const exit=launch();
+    samples(0,5);ms+=500;samples(1560,5);events.rewind();samples(2400,5);
+    events.pause();ms+=50000;events.play();exit(2405);
+    assert.deepEqual(writes,[],'seeks and pause were counted as viewing time');
+    samples(2405,15);
+    assert.deepEqual(writes,[2420],'save once at 30 seconds of playback');
+    exit(2423);
+    assert.deepEqual(writes,[2420,2423]);
+    const replay=launch(99);
+    samples(0,45);replay(45);
+    assert.deepEqual(writes,[2420,2423],'completed film was replaced by a repeat');
+    const next=launch();
+    samples(0,3);next(3);
+    assert.deepEqual(writes,[2420,2423],'watch time must not carry over to another play');
+}
 const format=new Function(f.slice(f.indexOf('    function episodeInfo('),f.indexOf('    function details('))+'return (n,k,d)=>episodeTitle(n,episodeInfo(n,k,d));')();
 assert.equal(format('01. Example.mkv','ln-tv-223','Show'),'Серия 1');
 assert.equal(format('Show.S02E10.1080p.mkv','ln-tv-223','Show'),'Сезон 2 · Серия 10');

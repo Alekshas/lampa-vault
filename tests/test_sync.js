@@ -37,7 +37,7 @@ function device(source,mem=empty(),opts={}){
     let tick,api;
     const d={mem,notices,calls:0,requests:[],signals:[],...opts};
     const L={
-        Menu:{addButton(){}},Activity:{all:()=>[],active:()=>({movie:d.movie})},Controller:{enabled:()=>({name:'content'})},
+        Menu:{addButton(){}},Activity:{all:()=>[],active:()=>({movie:d.movie,component:d.component})},Controller:{enabled:()=>({name:'content'})},
         Utils:{hash},Player:{listener:{follow(k,f){events[k]=f}}},
         Listener:{follow(k,fn){events[k]=fn},send(k,e){if(events[k])events[k](e)}},
         Storage:{get(k,def){return mem[k]??(def==='{}'?{}:def)},set(k,v){mem[k]=structuredClone(v)}},
@@ -82,6 +82,7 @@ function device(source,mem=empty(),opts={}){
         createElement(){return {lastElementChild:{},getAttribute(k){return this[k]},setAttribute(k,v){this[k]=v}}}};
     vm.runInNewContext(instrument(source,'expose({feedCount,episodeCount,updateLibrary,vaultEntries,vaultOnlineStart,vaultOnlinePoint,vaultTwinActions});'),{
         window:{Lampa:L,appready:true,jQuery:()=>({each(){}})},location:new URL(client),document,
+        Date:class extends Date {static now(){return Date.now()+(d.elapsed||0)}},
         setInterval(fn){tick=fn},setTimeout(fn){timers.push(fn);return 1},XMLHttpRequest:Wire,expose(x){api=x}
     });
     d.drain=async()=>{
@@ -307,6 +308,7 @@ async function externalRestart(source){
     let tv=device(source,empty(),opts);
     await tv.drain();launch(tv);
     const idle=structuredClone(tv.mem);
+    idle[slot].started-=35000;
     let restarted=device(source,structuredClone(idle),opts);
     await restarted.drain();
     assert.deepEqual(restarted.signals,['restart','empty']);
@@ -332,6 +334,7 @@ async function externalRestart(source){
     await later();
     tv=device(source,structuredClone(fresh.mem),opts);await tv.drain();launch(tv);
     // Lampa updates an existing road in place, keeping its old sync date.
+    tv.mem[slot].started-=35000;
     Object.assign(tv.mem.file_view[id],point(144));
     const silent=device(source,tv.mem,opts);
     await silent.drain();
@@ -339,6 +342,7 @@ async function externalRestart(source){
     assert(silent.signals.includes('saved'));
     await later();launch(silent);
     const lost=structuredClone(silent.mem);
+    lost[slot].started-=35000;
     await later();
     // Another device seeks after launch. A late result must not overwrite it.
     const rewind={...point(24),card:'tv_809',season:1,episode:76};
@@ -352,6 +356,7 @@ async function externalRestart(source){
     assert(!race.signals.includes('saved'));
     const regular=device(source,empty(),opts);await regular.drain();launch(regular);
     regular.visibility(true);
+    regular.elapsed=35000;
     regular.onTime=p=>regular.events['state:changed']({target:'timeline',reason:'update',data:{hash:p.hash,road:p}});
     regular.android.timeCall(point(84,next));regular.visibility(false);
     await regular.drain();
@@ -360,6 +365,39 @@ async function externalRestart(source){
     assert(regular.signals.includes('visible'));
     assert.equal(regular.api.vaultOnlinePoint(id,{...rewind,card:'tv_810'}),undefined);
     assert.equal(regular.api.vaultOnlinePoint(id,{...rewind,episode:77}),undefined);
+    const recorded=[];
+    const clip=device(source,empty(),{...opts,movie,component:'torrents',add:(type,card)=>recorded.push([type,card.id])});
+    await clip.drain();
+    const previous=structuredClone(clip.mem.file_view[id]);
+    clip.favorite.add('history',movie,100);
+    launch(clip);
+    clip.visibility(true);clip.elapsed=15000;
+    Object.assign(clip.mem.file_view[id],point(720));
+    clip.visibility(false);
+    clip.elapsed=39000;
+    clip.onTime=p=>clip.events['state:changed']({target:'timeline',reason:'update',data:{hash:p.hash,road:p}});
+    clip.android.timeCall(point(720));
+    await clip.drain();
+    assert.equal(clip.mem.file_view[id].time,previous.time,'a delayed callback must not turn a preview into a watch');
+    assert.deepEqual(recorded,[]);
+    assert(!clip.requests.some(r=>r.changes.length));
+    clip.favorite.add('history',movie,100);
+    launch(clip);
+    clip.elapsed+=31000;
+    clip.android.timeCall(point(580));
+    await clip.drain();
+    assert.deepEqual(recorded,[['history',movie.id]]);
+    assert.equal(clip.mem.file_view[id].time,580);
+    const cold=structuredClone(clip.mem);
+    launch(clip);
+    cold[slot]=structuredClone(clip.mem[slot]);
+    cold[slot].started=Date.now()+clip.elapsed-4000;
+    Object.assign(cold.file_view[id],point(900));
+    const preview=device(source,cold,{...opts,elapsed:clip.elapsed});
+    await preview.drain();
+    assert.equal(preview.mem.file_view[id].time,580);
+    assert(!preview.signals.includes('saved'));
+    console.log('PASS ViMu preview, delayed callback, confirmed play and cold restart');
     console.log('PASS Android before launch, restart with and without result, silent local change, duplicate, TTL and newer edit');
 }
 
@@ -433,6 +471,7 @@ async function externalTorrent(source){
     now.playlist=[now,next].map(({title,url,timeline})=>({title,url,timeline}));
     tv.change('history',801,false,movie);
     tv.events.external(now);
+    tv.elapsed=35000;
     const point={time:120,duration:300,percent:40};
     const linked=f=>tv.api.vaultOnlinePoint(f.timeline.hash,point);
     assert.equal(linked(now).episode,2);

@@ -89,6 +89,24 @@ class HistoryStartup(unittest.TestCase):
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_completed_timeline_survives_replay_and_initial_import_until_explicit_zero(self):
+        history.init_history(self.path, 'local')
+        def send(since,at,seconds,seed=False):
+            value = dict(time=seconds,duration=100,percent=seconds,card='tv_1',season=1,episode=1)
+            event = dict(key='time:101',at=at,value=value)
+            return history.home_sync(self.path,dict(since=since,changes=[event],seed=seed))
+        first = send(0,1,93)
+        cursor = first['since']
+        send(cursor,2,0,seed=True)
+        for at,seconds in ((3,2),(4,95)):
+            reply = send(cursor,at,seconds)
+            self.assertEqual(reply['items'],first['items'])
+            self.assertEqual(reply['since'],cursor)
+        reset = send(cursor,5,0)
+        self.assertEqual(reset['items'][0][1]['percent'],0)
+        newer = send(reset['since'],6,42)
+        self.assertEqual(newer['items'][0][1]['time'],42)
+
     def test_failed_upgrade_keeps_both_attempts_and_old_tombstones(self):
         history.init_history(self.path, 'local')
         with closing(sqlite3.connect(self.path)) as db, db:

@@ -2,6 +2,7 @@
 import http.client
 import json
 import time
+from time import monotonic
 from urllib.parse import quote
 
 from errors import Issue, check
@@ -50,10 +51,11 @@ def seek_smb(host, v, saved, restart, request):
 
 class Tracker:
     """One SMB/HTTP player. All live access is serialized by ZIDOO_CONTROL."""
-    def __init__(self, lock, smb_root, point, history, checkpoint, save):
+    def __init__(self, lock, smb_root, point, history, checkpoint, save, interval=10):
         self.lock, self.smb_root = lock, smb_root
         self.point, self.history = point, history
         self.checkpoint, self.save = checkpoint, save
+        self.max_gap = interval * 1.5 + 2
         self.clear()
 
     def clear(self):
@@ -61,13 +63,31 @@ class Tracker:
         self.paused_rev = None
         self.rev = 0
 
-    def begin(self, key, path, old):
+    def begin(self, key, path, old, *, replay=False):
         self.key = key
         self.paused_rev = None
         self.rev = old.get('rev', 0)
         self.active_rev = self.rev
+        self.written_rev = None
+        self.replay = replay or old.get('percent',0) >= 90
+        self.sample = None
+        self.watched = 0
         self.last = None
         self.name = path[len(self.smb_root+'/'+key[0]+'/'):] if path.startswith('/mnt/smb/') else None
+
+    def qualified(self, seconds, duration, playing):
+        # A first sample at 40:00 is just a location. Count only observed
+        # playback between polls. Seeking must not buy minutes of watch time.
+        if self.watched >= 30:
+            return True
+        now = monotonic()
+        if self.sample:
+            stamp, position, length = self.sample
+            elapsed, advance = now-stamp, seconds-position
+            if duration == length and 0 < elapsed <= self.max_gap and 0 < advance <= elapsed*2+1:
+                self.watched += min(elapsed, advance)
+        self.sample = (now, seconds, duration) if playing else None
+        return self.watched >= 30
 
     def store(self, final=False):
         # Caller holds LOCK. After a ViMu return, keep sampling locally
@@ -81,7 +101,9 @@ class Tracker:
         if state:
             return state
         saved = self.save(h, dict(id=i, rev=rev, time=seconds, duration=duration,
-                                percent=0, action='save'), self.name)
+                                percent=0, action='save', zidooRev=self.written_rev), self.name)
+        if saved['rev'] > rev:
+            self.written_rev = saved['rev']
         self.active_rev = self.rev = saved['rev']
         return 'tracking'
 
@@ -104,10 +126,13 @@ class Tracker:
         with self.lock:
             if self.key is None:
                 self.begin(key,path,self.history(key[0]).get(str(key[1]), {}))
-            if not playing and self.last and self.paused_rev is None:
+            if self.replay or not self.qualified(seconds, duration, playing):
+                return 'waiting'
+            if not playing and self.paused_rev is None:
                 # A pause discovered at startup has no preceding live sample.
                 # Never save that stale picture over a different player's exit.
-                if (self.smb and self.active_rev == self.rev and seconds >= 5 and duration == self.last[1]
+                if (self.smb and self.active_rev == self.rev and seconds >= 5 and
+                        (self.last is None or duration == self.last[1])
                         and self.history(key[0]).get(str(key[1]), {}).get('rev',0) == self.rev
                         and data['video'].get('status') == 0):
                     self.last = (seconds,duration)
