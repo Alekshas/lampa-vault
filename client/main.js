@@ -55,6 +55,8 @@ function setup(){
     document.addEventListener('visibilitychange',visibleAgain);
     if(L.Player && L.Player.listener && L.Player.listener.follow){
         // Only the internal player emits start. ViMu may report points after return.
+        L.Player.listener.follow('external',function(data){vaultOnlineStart(data,true);});
+        L.Listener.follow('torrent_file',vaultTorrentEntered);
         L.Player.listener.follow('start',function(data){
             vaultOnlineStart(data);
             idle.playing=true;

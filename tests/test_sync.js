@@ -29,13 +29,16 @@ assert.match(server,/^http:\/\/127\.0\.0\.1:\d+$/);
 const slot='ln2_home_'+server;
 const later=()=>new Promise(resolve=>setTimeout(resolve,35));
 const card=id=>({id,title:'Demo '+id,source:'tmdb',url:'private',token:'private'});
+// Same numeric string as Lampa.Utils.hash on a season/episode and original title.
+const hash=s=>String(Math.abs(s.split('').reduce((n,c)=>(n*31+c.charCodeAt(0))|0,0)));
 const empty=()=>({favorite:{card:[],history:[],like:[],book:[],wath:[]},file_view:{}});
 function device(source,mem=empty(),opts={}){
     const events={},timers=[],pending=[],dom={},notices=[];
     let tick,api;
     const d={mem,notices,calls:0,requests:[],...opts};
     const L={
-        Menu:{addButton(){}},Activity:{all:()=>[]},Controller:{enabled:()=>({name:'content'})},
+        Menu:{addButton(){}},Activity:{all:()=>[],active:()=>({movie:d.movie})},Controller:{enabled:()=>({name:'content'})},
+        Utils:{hash},Player:{listener:{follow(k,f){events[k]=f}}},
         Listener:{follow(k,fn){events[k]=fn},send(k,e){if(events[k])events[k](e)}},
         Storage:{get(k,def){return mem[k]??(def==='{}'?{}:def)},set(k,v){mem[k]=structuredClone(v)}},
         Favorite:{full:()=>mem.favorite,read(quiet){assert.equal(quiet,true)}},
@@ -85,15 +88,16 @@ function device(source,mem=empty(),opts={}){
         mem.file_view[id]=road;
         L.Listener.send('state:changed',{target:'timeline',reason:'update',data:{hash:id,road}});
     };
-    d.change=(type,id,remove=false)=>{
+    d.change=(type,id,remove=false,movie=card(id))=>{
         const f=mem.favorite;
         f[type]=(f[type]||[]).filter(n=>n!==id);
         if(!remove){
-            if(!f.card.find(c=>c.id===id))f.card.push(card(id));
+            if(!f.card.find(c=>c.id===id))f.card.push(movie);
             f[type].unshift(id);
         }
-        L.Listener.send('state:changed',{target:'favorite',reason:'update',type,card:card(id),method:remove?'remove':'add'});
+        L.Listener.send('state:changed',{target:'favorite',reason:'update',type,card:movie,method:remove?'remove':'add'});
     };
+    d.events=events;
     d.api=api;
     d.visible=target=>dom.visible.forEach(fn=>fn({target}));
     return d;
@@ -235,5 +239,69 @@ async function main(){
     c.watch(7,0);await c.drain();await b.poll();
     assert.equal(b.mem.file_view[7].time,0);
     console.log('PASS outage, offline restart, reconnect, deletion, lost acknowledgement, retry and explicit zero');
+    await externalTorrent(source);
+}
+
+async function externalTorrent(source){
+    const tv=device(source);
+    await tv.drain();
+    const movie=tv.movie={...card(801),name:'Series',original_title:'Original',number_of_seasons:12};
+    const file=episode=>({season:11,episode,torrent_hash:'a'.repeat(40),
+        title:'private',url:'private',timeline:{hash:hash('11:'+episode+'Original')}});
+    const now=file(2),next=file(3),other=file(4);
+    // Lampa trims the Android playlist, then emits the full torrent_file items.
+    now.playlist=[now,next].map(({title,url,timeline})=>({title,url,timeline}));
+    tv.change('history',801,false,movie);
+    tv.events.external(now);
+    const point={time:120,duration:300,percent:40};
+    const linked=f=>tv.api.vaultOnlinePoint(f.timeline.hash,point);
+    assert.equal(linked(now).episode,2);
+    assert.equal(linked(next),point);
+    const entered={type:'onenter',element:now,items:[now,next,other],params:{movie}};
+    tv.events.torrent_file({...entered,element:{...now}});
+    assert.equal(linked(next),point);
+    tv.events.torrent_file(entered);
+    assert.equal(linked(other),point);
+    assert.equal(linked(next).episode,3);
+    const cub=device(source,empty(),{cloud:true,movie});
+    cub.events.external(now);cub.events.torrent_file(entered);
+    assert.equal(cub.api.vaultOnlinePoint(now.timeline.hash,point),point);
+    assert.equal(cub.calls,0);
+    await tv.drain();
+    assert.equal(tv.mem.file_view[now.timeline.hash],undefined,'no invented point on player launch');
+    const returned=(f,road)=>tv.events['state:changed']({target:'timeline',reason:'update',data:{hash:f.timeline.hash,road}});
+    returned(now,{time:300,duration:300,percent:100});
+    await tv.drain();await later();
+    returned(next,point);
+    await tv.drain();
+    const second=device(source);
+    await second.drain();
+    const times=second.mem.file_view;
+    assert.equal(times[now.timeline.hash].episode,2);
+    assert.equal(times[next.timeline.hash].card,'tv_801');
+    assert.equal(times[next.timeline.hash].season,11);
+    assert.equal(times[next.timeline.hash].time,120);
+    const entry=second.api.vaultEntries().find(e=>e.key==='ln-tv-801');
+    assert.ok(entry.watching);
+    assert.equal(entry.caption,'С11 · Серия 3 · 02:00');
+    assert.equal(entry.quick,undefined);
+    const duplicate={...now,playlist:[now.playlist[0],now.playlist[0]]};
+    tv.events.external(duplicate);
+    tv.events.torrent_file({...entered,element:duplicate});
+    assert.equal(linked(now),point);
+    assert.equal(linked(next),point);
+    tv.events.external({...file(2),episode:0});
+    assert.equal(linked(now),point);
+    tv.events.external({...file(2),episode:9});
+    assert.equal(linked(now),point);
+    tv.events.external({...file(2),torrent_hash:undefined});
+    assert.equal(linked(now),point);
+    tv.movie=card(802);
+    tv.movie.original_title='Movie';
+    const film={timeline:{hash:hash('Movie')},torrent_hash:'b'.repeat(40),episode:0,season:0};
+    tv.events.external(film);
+    assert.equal(linked(film).card,'movie_802');
+    assert.equal(linked(film).episode,undefined);
+    console.log('PASS Android external torrent, exact episode identity, playlist return, film and profile sync');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

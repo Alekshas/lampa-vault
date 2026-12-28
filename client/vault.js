@@ -21,29 +21,64 @@ function vaultKnown(d){
 // Lampac passes the same original-title hash to Timeline as native Lampa.
 // Only associate a reported position after verifying this exact player item.
 // Never store a stream URL, headers, or the rest of the player payload.
-var recentOnline=null;
+var recentOnline=Object.create(null), externalTorrent=null;
 function vaultEpisode(season,episode){
     return season>=0 && season<=9999 && season%1===0 && episode>0 && episode<=9999 && episode%1===0;
 }
-function vaultOnlineStart(data){
-    recentOnline=null;
-    if(!data || !data.timeline || !data.timeline.hash || !vaultLocal() ||
-       !L.Activity || !L.Activity.active || !L.Utils || !L.Utils.hash)return;
-    var active=L.Activity.active(), d=data.card || active && (active.movie||active.card);
-    if(!vaultKnown(d))return;
+function vaultRememberPoint(data,d){
+    if(!vaultKnown(d) || !data.timeline || !data.timeline.hash)return;
     var key=movieKey(d), series=key.indexOf('ln-tv-')===0, season=Number(data.season), episode=Number(data.episode);
-    if(series && !vaultEpisode(season,episode))return;
+    if(series && (data.season==null || !vaultEpisode(season,episode)))return;
     var prefix=series?[season,season>10?':':'',episode].join(''):'';
     var hash=String(data.timeline.hash);
+    if(activePlay && activePlay.byHash && hash in activePlay.byHash)return;
     if(![d.original_title,d.original_name].some(function(title){
         return !!title && String(L.Utils.hash(prefix+title))===hash;
     }))return;
-    recentOnline={hash:hash,card:key.slice(3).replace('-','_')};
-    if(series){recentOnline.season=season;recentOnline.episode=episode;}
+    var item=recentOnline[hash]={card:key.slice(3).replace('-','_')};
+    if(series){item.season=season;item.episode=episode;}
+}
+function vaultOnlineStart(data,external){
+    recentOnline=Object.create(null);
+    externalTorrent=null;
+    if(!data || !data.timeline || !data.timeline.hash || !vaultLocal() ||
+       !L.Activity || !L.Activity.active || !L.Utils || !L.Utils.hash)return;
+    if(external){
+        if(!data.torrent_hash || (activePlay && activePlay.byHash && data.timeline.hash in activePlay.byHash))return;
+        if(typeof WeakMap==='function'){
+            externalTorrent=new WeakMap();
+            externalTorrent.set(data,true);
+        }
+        if(Array.isArray(data.playlist) && data.playlist.filter(function(p){
+            return p && p.timeline && String(p.timeline.hash)===String(data.timeline.hash);
+        }).length!==1)return;
+    }
+    var active=L.Activity.active();
+    vaultRememberPoint(data,data.card || active && (active.movie||active.card));
+}
+// Android's playlist has no episode numbers. Lampa sends the full torrent
+// items after Player.play. Join by the same launch and timeline objects only.
+function vaultTorrentEntered(e){
+    if(!e || e.type!=='onenter' || !externalTorrent || !externalTorrent.has(e.element))return;
+    externalTorrent=null;
+    var selected=e.element, d=e.params && e.params.movie;
+    if(!vaultLocal() || !vaultKnown(d) || !Array.isArray(e.items))return;
+    var playlist=Array.isArray(selected.playlist)?selected.playlist:[selected];
+    var unique=Object.create(null);
+    playlist.forEach(function(p){
+        if(!p || !p.timeline)return;
+        var hash=p.timeline.hash;
+        unique[hash]=hash in unique?null:p.timeline;
+    });
+    recentOnline=Object.create(null);
+    e.items.forEach(function(p){
+        if(p && p.torrent_hash===selected.torrent_hash && p.timeline && unique[p.timeline.hash]===p.timeline)
+            vaultRememberPoint(p,d);
+    });
 }
 function vaultOnlinePoint(hash,road){
-    var item=recentOnline;
-    if(!item || item.hash!==String(hash) || !road || road.profile>0 || !vaultLocal())return road;
+    var item=recentOnline[hash];
+    if(!item || !road || road.profile>0 || !vaultLocal())return road;
     var point={time:road.time,duration:road.duration,percent:road.percent,updated:Date.now(),card:item.card};
     if(item.episode){point.episode=item.episode;point.season=item.season;}
     return point;
