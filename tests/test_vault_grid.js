@@ -43,6 +43,21 @@ assert.equal(vaultDate(time),'12 января 2025');
 assert.equal(vaultDate(0),'');
 assert.equal(vaultLabel(movie,1).pct,50);
 assert.equal(vaultLabel(movie,1).text,'50% · 16,0\u00a0КБ');
+{
+    const gb=1024**3, done={...active,size:32*gb};
+    const dl={...partial,size:80*gb,left:Math.round(78.4*gb),progress:.02};
+    const info=(...rows)=>vaultLabel({...movie,rows},1);
+    assert.equal(info(done,dl).text,'2% · 33,6\u00a0ГБ');
+    assert.equal(info(done,{...dl,progress:0,left:dl.size}).pct,0);
+    assert.equal(info(done,dl,{...partial,size:20*gb,left:10*gb}).pct,11);
+    for(const state of ['pausedDL','stoppedDL','queuedDL','stalledDL']){
+        assert.equal(info({...partial,state},dl,done).pct,2);
+        assert.equal(info({...partial,state},done).pct,undefined);
+    }
+    assert.equal(info({...dl,state:'pausedDL'},{...partial,state:'queuedDL'}).text,'В очереди');
+    assert.equal(info(done,dl,{...partial,state:'error'}).text,'Ошибка загрузки');
+    assert.equal(info(done,{...done,size:80*gb}).text,'112,0\u00a0ГБ');
+}
 assert.equal(vaultLabel(movie,3).text,'12 января 2025');
 assert.equal(vaultLabel(removed,2).text,'2023');
 assert.equal(vaultLabel(removed,0).mark,'stream');

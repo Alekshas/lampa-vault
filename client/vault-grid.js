@@ -26,6 +26,16 @@ function vaultAmount(rows){
         return bytes+Math.max(0,done||0);
     },0);
 }
+// Only running transfers contribute to the bar. Disk usage includes every copy.
+function activePercent(rows){
+    var done=0, total=0;
+    rows.forEach(function(t){
+        if(t.pick || !(t.size>0) || transfer(t).kind!=='active')return;
+        done+=t.size*t.progress;
+        total+=t.size;
+    });
+    if(total)return Math.min(99,Math.floor(100*done/total));
+}
 function vaultYear(d){
     return parseInt(String(d.release_date||d.first_air_date||'').slice(0,4),10)||0;
 }
@@ -69,19 +79,18 @@ function vaultDate(stamp){
 }
 function vaultLabel(e,tab,poster){
     var rows=e.rows, news=notices[e.key], status=shortStatus(rows);
-    var mark='', text='', tone='', amount, total, pctDone, position;
+    var mark='', text='', tone='', pctDone, position;
     var year=vaultYear(e.card||poster||{})||'';
     if(tab===vaultWatching || tab===vaultAll)
         mark=e.quick && (e.quick.action==='search' || e.quick.action==='download')?e.quick.action:e.stream?'stream':'';
     if(tab===vaultDownloads){
-        amount=vaultAmount(rows);
-        total=rows.reduce(function(n,t){return n+(t.size||0);},0);
-        if(status.indexOf('Загрузка')===0 && total){
+        if(status.indexOf('Загрузка')===0)pctDone=activePercent(rows);
+        if(pctDone!==undefined){
             mark='download';
-            pctDone=Math.floor(100*amount/total);
             text=pctDone+'%';
         }else text=status;
-        if(!status || mark)text=[text,total?volume(amount):''].filter(Boolean).join(' · ');
+        if((!status || mark) && rows.some(function(t){return t.size>0;}))
+            text=[text,volume(vaultAmount(rows))].filter(Boolean).join(' · ');
     }else if(tab===vaultLater){
         text=year;
     }else if(tab===vaultWatched){

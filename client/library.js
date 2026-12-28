@@ -354,6 +354,8 @@ function shortStatus(rows){
     var left=states.filter(function(info){return info.kind!=='ready';});
     if(left.length){
         var kind=left[0].kind, same=left.every(function(info){return info.kind===kind;});
+        if(!same && !left.some(function(info){return info.kind==='active';}))
+            return left.some(function(info){return info.kind==='stalled';})?'Ожидание данных':'В очереди';
         if(same && (kind==='queued' || kind==='stalled'))return left[0].label;
         var label=same && kind==='paused'?left[0].label:'Загрузка';
         if(left.length===1)label+=' · '+pct(rows[states.indexOf(left[0])].progress);
