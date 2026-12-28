@@ -99,7 +99,7 @@ class ReleaseTest(unittest.TestCase):
                              {'Dockerfile','.dockerignore','VERSION','client','server','container'})
             self.assertEqual({Path(p).name for p in build.RUNTIME},
                              {'VERSION','start.py','gateway.py','nginx.conf','home-proxy.conf','backend.py','downloads.py','archives.py','history.py','zidoo.py',
-                              'qbittorrent.py','settings.py','errors.py'})
+                              'qbittorrent.py','settings.py','errors.py','profile-owner.js'})
             self.assertEqual((context/'Dockerfile').read_bytes(),(build.ROOT/'Dockerfile').read_bytes())
             with (context/'Dockerfile').open('a') as dockerfile:
                 dockerfile.write('# '+'f'*40+'\n')

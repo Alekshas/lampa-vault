@@ -1,6 +1,29 @@
 const instrument=require('./harness');
 // Real plugin and HTTP backend. Stub only the Lampa shell, media catalog and network failures.
 const vm=require('node:vm'), assert=require('node:assert/strict');
+const owner=require('node:fs').readFileSync('profile-owner.js','utf8');
+function profileOwner(){
+    const url='http://box:9121', src='http://box:9118/bookmark.js?v=1';
+    function run({loaded,status,cloud,ready,legacy}={}){
+        let notify,urls=[];
+        const L={Account:{Permit:{sync:cloud}},Timeline:{filename:()=>'file_view'},
+            Listener:{follow(k,f){notify=f}},Utils:{putScriptAsync(list){urls.push(...list)}},
+            Plugins:{get:()=>status==null?[]:[{status,url:url+(legacy?'/lampa-nas.js':'/lampa-vault.js')}]}};
+        const window={Lampa:L,appready:ready};
+        vm.runInNewContext(owner,{window,document:{currentScript:{src}},location:{hostname:'box'}});
+        if(!ready){
+            assert.deepEqual(urls,[]);
+            if(loaded)window.__lampaVaultProfile=url;
+            notify({type:'ready'});
+        }
+        return urls;
+    }
+    for(const opts of [{loaded:true},{status:1,ready:true},{status:1,legacy:true}])
+        assert.deepEqual(run(opts),[]);
+    for(const opts of [{},{status:0,ready:true},{status:1,cloud:true}])
+        assert.deepEqual(run(opts),[src+'&lampac_native=1']);
+    console.log('PASS single profile writer, both plugin URLs, late load, disabled Vault and CUB');
+}
 const [server,client]=process.argv.slice(2);
 assert.match(server,/^http:\/\/127\.0\.0\.1:\d+$/);
 const slot='ln2_home_'+server;
@@ -10,7 +33,7 @@ const empty=()=>({favorite:{card:[],history:[],like:[],book:[],wath:[]},file_vie
 function device(source,mem=empty(),opts={}){
     const events={},timers=[],pending=[],dom={},notices=[];
     let tick,api;
-    const d={mem,notices,calls:0,...opts};
+    const d={mem,notices,calls:0,requests:[],...opts};
     const L={
         Menu:{addButton(){}},Activity:{all:()=>[]},Controller:{enabled:()=>({name:'content'})},
         Listener:{follow(k,fn){events[k]=fn},send(k,e){if(events[k])events[k](e)}},
@@ -30,6 +53,7 @@ function device(source,mem=empty(),opts={}){
             assert.equal(this.url,server+'/_nas/sync');
             assert.ok(!body.includes('private'));
             d.calls++;
+            d.requests.push(JSON.parse(body));
             if(d.offline)return this.onerror();
             pending.push(fetch(this.url,{method:'POST',headers:this.headers,body}).then(async res=>{
                 this.status=res.status;this.responseText=await res.text();
@@ -102,6 +126,7 @@ function feed(d){
 }
 
 async function main(){
+    profileOwner();
     const source=await (await fetch(server+'/lampa-vault.js')).text();
     const cloud=device(source,empty(),{cloud:true});
     cloud.watch(7,15);await cloud.poll();
@@ -170,6 +195,33 @@ async function main(){
     const fresh=device(source,old);await fresh.drain();
     assert.deepEqual(fresh.mem.favorite.book,[14]);
     assert.deepEqual(fresh.mem.favorite.like,[12]);
+    // Simulate a pre-upgrade cursor whose profile was replaced by Lampac.
+    const damaged=structuredClone(c.mem);
+    delete damaged[slot].restored;
+    damaged.favorite=empty().favorite;
+    damaged.favorite.card=[card(12)];damaged.favorite.book=[12];
+    damaged.file_view={};
+    const repair=device(source,damaged,{offline:true});
+    await repair.drain();
+    assert.ok(!damaged[slot].restored);
+    repair.change('wath',709);
+    await repair.drain();
+    repair.offline=false;
+    await repair.poll();
+    assert.equal(repair.requests[0].since,0);
+    assert.ok(repair.requests.every(r=>!r.seed));
+    assert.ok(repair.requests.length>=4);
+    assert.deepEqual(damaged.favorite.book,[14]);
+    assert.deepEqual(damaged.favorite.wath,[709]);
+    assert.deepEqual(damaged.favorite.history,[43,23,22]);
+    assert.equal(damaged.file_view[7].time,120);
+    assert.equal(damaged[slot].restored,true);
+    const reload=device(source,structuredClone(damaged));
+    await reload.drain();
+    assert.equal(reload.requests.length,1);
+    assert.equal(reload.requests[0].since,damaged[slot].cursor);
+    assert.deepEqual(reload.mem.favorite,damaged.favorite);
+    console.log('PASS stale cursor repair, offline edits, tombstones and incremental reload');
     await later();
     c.drop=true;c.watch(7,314);await c.drain();
     assert.ok(c.mem[slot].out['time:7']);

@@ -24,6 +24,7 @@
 !/container/*.py
 !/container/nginx.conf
 !/container/home-proxy.conf
+!/container/profile-owner.js
 !/client/
 /client/*
 !/client/*.js

@@ -7,7 +7,9 @@ function homeSync(){
     var slot='ln2_home_'+origin, state=L.Storage.get(slot,'{}')||{};
     var busy=false, merging=false, timer, seeds=null, warned=false, cloud=false, redraw=false;
     var datesLoaded=false;
-    var out=state.out || {}, cursor=state.cursor || 0, offset=state.offset || 0;
+    // Older clients could keep a current cursor after Lampac replaced the
+    // local lists. Replay the server once, without re-seeding from that copy.
+    var out=state.out || {}, cursor=state.restored ? state.cursor || 0 : 0, offset=state.offset || 0;
     function local(){
         var enabled=!(L.Account && L.Account.Permit && L.Account.Permit.sync) && L.Timeline.filename()==='file_view';
         if(!enabled && !cloud)note('Синхронизация NAS приостановлена. В Lampa включена синхронизация CUB.');
@@ -15,7 +17,7 @@ function homeSync(){
         return enabled;
     }
     function persist(){
-        L.Storage.set(slot,{out:out,cursor:cursor,imported:state.imported,offset:offset},true);
+        L.Storage.set(slot,{out:out,cursor:cursor,imported:state.imported,offset:offset,restored:state.restored},true);
     }
     function stamp(){return Math.max(1,Date.now()+offset);}
     function favorite(type,card,remove,at){
@@ -161,7 +163,7 @@ function homeSync(){
             busy=false;
             if(!local())return;
             if(res.reset){
-                cursor=0;state.imported=false;datesLoaded=false;vaultDates=Object.create(null);seeds=null;
+                cursor=0;state.imported=false;state.restored=false;datesLoaded=false;vaultDates=Object.create(null);seeds=null;
                 persist();schedule(50);return;
             }
             offset=res.now-Date.now();
@@ -174,9 +176,10 @@ function homeSync(){
                 catch(e){failed();return;}
                 finally{merging=false;}
                 batch.forEach(function(item){if(out[item.key]===item)delete out[item.key];});
-                var dirty=!state.imported || batch.length || cursor!==res.since;
+                var dirty=!state.imported || batch.length || cursor!==res.since || !state.restored;
                 cursor=res.since;
                 state.imported=true;
+                if(!res.more)state.restored=true;
                 if(dirty)persist();
             }
             warned=false;

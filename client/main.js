@@ -20,6 +20,7 @@ var preview=!!(config && config.preview);
 var customServer=config && config.torrServerUrl;
 // A cached copy of the old plugin must also skip initialization.
 window.__lampaVault=window.__lampaNAS2=true;
+if(config && config.syncOrigin===page)window.__lampaVaultProfile=origin;
 var L, jq, cache = [], pending = false, triesBoot=0;
 var icon = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>';
 var diskIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="13.5" width="19.6" height="6.8" rx="2.3"/><path d="M2.5 15 6 5a2 2 0 0 1 1.9-1.3h8.2A2 2 0 0 1 18 5l3.5 10M6.2 17h.1m3.3 0h.1"/></svg>';

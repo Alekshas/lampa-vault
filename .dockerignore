@@ -5,6 +5,7 @@
 !container/gateway.py
 !container/nginx.conf
 !container/home-proxy.conf
+!container/profile-owner.js
 !container/bundle.py
 !server/backend.py
 !server/downloads.py

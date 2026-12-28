@@ -15,7 +15,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT=Path(__file__).resolve().parent
 RUNTIME=('VERSION','container/start.py','container/gateway.py','container/nginx.conf','container/home-proxy.conf','server/backend.py','server/downloads.py','server/archives.py','server/history.py',
-         'server/zidoo.py','server/qbittorrent.py','server/settings.py','server/errors.py')
+         'server/zidoo.py','server/qbittorrent.py','server/settings.py','server/errors.py','container/profile-owner.js')
 PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.js','client/library.js',
                 'client/calendar.js','client/episodes.js','client/playback.js','client/files.js',
                 'client/downloads.js','client/sync.js','client/styles.css',

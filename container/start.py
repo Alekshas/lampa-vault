@@ -39,7 +39,7 @@ def preserve_history(path, required=True):
 
 def nginx_config():
     from gateway import gateway_address
-    from settings import WEB_HOST, ORIGINS, flag
+    from settings import WEB_HOST, ORIGINS, SYNC_ORIGIN, flag
     config=Path('nginx.conf').read_text()
     gateway=gateway_address(os.getenv('NAS_GATEWAY',''))
     params=dict(NAS_HOST=WEB_HOST,
@@ -60,6 +60,7 @@ def nginx_config():
         if dest.scheme!='http' or dest.hostname!='qbittorrent':
             raise ValueError('HOME_PROXY requires an internal http://qbittorrent origin')
         params.update(HOME_PROXY=Path('home-proxy.conf').read_text().rstrip(),
+                      PROFILE_SYNC='1' if SYNC_ORIGIN == f'http://{ip}:9118' else '0',
                       HOME_IP=ip,HOME_IP_PATTERN=ip.replace('.','[.]'),
                       QBT_HOST=dest.netloc,QBT_URL=qbt)
     for k,v in params.items():

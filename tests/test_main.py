@@ -68,6 +68,10 @@ conf=start.nginx_config()
 assert 'sub_filter' not in conf and 'add_after_body' not in conf and 'lampac:9118' in conf
 assert 'listen 9118;' in conf and 'listen 9122;' in conf and 'proxy_set_header Upgrade' in conf
 assert 'qbittorrent:8080' in conf and 'deny all;' in conf and '${' not in conf
+assert 'set $profile_route "1:$arg_lampac_native"' in conf
+from unittest.mock import patch
+with patch('settings.SYNC_ORIGIN',''):
+    assert 'set $profile_route "0:$arg_lampac_native"' in start.nginx_config()
 import os
 os.environ['QBT_URL']='http://qbittorrent:9122'
 assert 'qbittorrent:9122' in start.nginx_config()

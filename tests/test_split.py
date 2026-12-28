@@ -108,7 +108,8 @@ os.execlp('python','python','-B','-u','start.py')
 # valid Host headers and a claimed local address must not grant it access.
 PEER = """
 import http.client,sys
-for port,path in ((9118,'/'),(9121,'/_nas/health'),(9122,'/api/v2/app/version')):
+for port,path in ((9118,'/'),(9118,'/bookmark.js'),(9118,'/timecode.js?lampac_native=1'),
+                  (9121,'/_nas/health'),(9122,'/api/v2/app/version')):
     c=http.client.HTTPConnection('lampa-vault',port,timeout=4)
     c.request('GET',path,headers={'Host':f'{sys.argv[1]}:{port}',
               'X-Real-IP':sys.argv[1],'X-Forwarded-For':sys.argv[1]})
@@ -162,8 +163,14 @@ for port in (9118,9122):
     assert get(port,'/mock/redirect')==(200,b'upstream response')
 assert get(9118,'/')==(200,b'<html><body>Lampa</body></html>')
 assert json.loads(get(9118,'/mock/headers')[1])['Host']==urlsplit(origin).netloc
-for path in ('/lampainit.js','/app.min.js','/lampa-main/app.min.js','/tmdbproxy.js?v=1','/other.js'):
+for path in ('/lampainit.js','/app.min.js','/lampa-main/app.min.js','/tmdbproxy.js?v=1','/other.js','/sync.js',
+             '/other/bookmark.js','/timecode.js?lampac_native=1','/bookmark.js?v=2&lampac_native=1'):
     assert get(9118,path)==(200,b'/* script */'),path
+for path in ('/bookmark.js?v=2','/timecode.js'):
+    status,owner=get(9118,path)
+    assert status==200 and b'__lampaVaultProfile' in owner,path
+    assert get(9118,path,Host='untrusted.test:9118')[0]==403
+assert get(9118,'/vault-profile-owner.js')[0]==404
 for path in ('/lampa-vault.js','/lampa-nas.js','/_nas/health','/_nas_file/demo.mp4'):
     assert get(9118,path)[0]==404,path
 assert get(9118,'/nws',Upgrade='websocket',Connection='Upgrade',
