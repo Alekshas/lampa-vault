@@ -168,6 +168,16 @@ function vaultCatalog(object){
     object.page=1;
     function current(){return !context.dead && vaultGridOwner===owner && L.Activity.active()===object;}
     function content(){return current() && !context.reviewing && L.Controller.enabled().name==='content';}
+    // Back from Settings leaves the header in control. A pointer can reach
+    // the grid without the Down key that normally transfers navigation.
+    function resumeGrid(e){
+        if(!current() || context.reviewing || vaultPanel || L.Controller.enabled().name!=='head')return;
+        if(e && e.target.lvPoster){
+            section=-1;
+            comp.last=e.target;
+        }
+        back('content');
+    }
     function heading(){
         if(!current())return false;
         var title=vaultTitle, space='', warning='';
@@ -219,7 +229,9 @@ function vaultCatalog(object){
         var node=e.target;
         if(!node.lvPoster || node.lvNativeMenu || preview)return;
         e.stopImmediatePropagation();
+        resumeGrid(e);
         if(!content())return;
+        section=-1;
         comp.last=node;
         context.watching=tab===vaultWatching;
         context.selected=function(){return content() && tab===vaultWatching && section<0 && comp.last===node;};
@@ -360,12 +372,14 @@ function vaultCatalog(object){
     function create(){
         root=comp.render(true);
         jq(root).addClass('lv-grid').prepend(toolbar);
+        root.addEventListener('hover:enter',resumeGrid,true);
         root.addEventListener('hover:long',hold,true);
         comp.scroll.minus(toolbar);
         // Category sends wheel steps straight to Navigator, bypassing control.down.
         // Leave the tab-only collection before letting Lampa move by one row.
         var wheel=comp.scroll.onWheel;
         if(typeof wheel==='function')comp.scroll.onWheel=function(step){
+            resumeGrid();
             if(!content() || reset)return;
             if(section>=0 && step>0)cards();
             if(section<0)wheel.call(this,step);
@@ -450,6 +464,7 @@ function vaultCatalog(object){
             context.dead=true;
             if(vaultGridOwner===owner)vaultGridOwner=null;
             clearTimeout(timer);
+            if(root)root.removeEventListener('hover:enter',resumeGrid,true);
             if(root)root.removeEventListener('hover:long',hold,true);
             if(context.dismiss)context.dismiss(false);
         }

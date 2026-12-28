@@ -1,5 +1,11 @@
 .lv-shade{position:fixed;inset:0;top:0;left:0;right:0;bottom:0;background:linear-gradient(90deg,rgba(3,6,10,.4),rgba(4,7,11,.77));z-index:11000;display:flex;justify-content:flex-end;color:#fafbfc}
 .lv-drawer{width:29em;max-width:100%;height:100%;display:flex;align-items:center;background:linear-gradient(165deg,#262d36,#1a1e25);box-shadow:-1em 0 3em #0005}
+/* A new drawer is mounted each time. Keyframes also run on the first paint. */
+@keyframes lv-drawer-in{from{transform:translate3d(100%,0,0)}to{transform:translate3d(0,0,0)}}
+@keyframes lv-drawer-up{from{transform:translate3d(0,50%,0)}to{transform:translate3d(0,0,0)}}
+body:not(.no--animation) .lv-drawer{animation:lv-drawer-in .2s ease}
+@media(max-width:480px){body:not(.no--animation) .lv-drawer{animation:lv-drawer-up .3s ease}}
+@media(prefers-reduced-motion:reduce){body:not(.no--animation) .lv-drawer{animation:none}}
 .lv-options{padding:1.55em 1.9em;width:100%;overflow:auto;max-height:100%;scrollbar-width:none}
 .lv-options::-webkit-scrollbar{display:none}
 .lv-drawer-title{font-size:1.96em;font-weight:600;line-height:1.17;letter-spacing:-.02em;margin:0 .4em .25em;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}

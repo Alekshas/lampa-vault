@@ -82,9 +82,13 @@ function vaultDrawer(o){
     el.on('keydown',function(e){
         if(e.key==='Tab'){e.preventDefault();e.stopPropagation();focus(at+(e.shiftKey?-1:1));}
     });
-    L.Controller.add(name,{toggle:function(){render(o.rows,o.focus);},
+    L.Controller.add(name,{toggle:function(){
+            if(!items)return render(o.rows,o.focus);
+            L.Controller.collectionSet(el);
+            focus(at);
+        },
         up:function(){focus(at-1);},down:function(){focus(at+1);},left:cancel,right:function(){},
-        back:cancel,gone:function(){close(false);}});
+        back:cancel,gone:function(next){if(next!==name)close(false);}});
     L.Controller.toggle(name);
     return close;
 }
