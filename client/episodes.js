@@ -287,18 +287,26 @@ function fileCaption(f){
 // Numbered episodes can continue across releases.
 function seriesPoint(rows,suggest){
     var episodes=Object.create(null), others=[], latest, partial;
+    function consider(v){
+        if(!started(v.p))return;
+        if(!latest || v.p.rev>latest.p.rev)latest=v;
+        if(!finished(v.p) && (v.f.ready || canStream(v.f)) && (!partial || v.p.rev>partial.p.rev))partial=v;
+    }
     rows.forEach(function(t){
         if(t.pick)return;
         watchTracks(t).forEach(function(f){
             var p=saved(t,f), slot=episodeSlot(t,f), v={t:t,f:f,p:p,slot:slot};
-            if(started(p) && (!latest || p.rev>latest.p.rev))latest=v;
-            if(started(p) && !finished(p) && (f.ready || canStream(f)) && (!partial || p.rev>partial.p.rev))partial=v;
-            if(slot.season<0){others.push(v);return;}
+            if(slot.season<0){others.push(v);consider(v);return;}
             var id=slot.season+':'+slot.episode, entry=episodes[id] || (episodes[id]={});
-            if(finished(p))entry.done=true;
+            // A rewatch or a reset supersedes older progress on another release.
+            if(p.rev && (!entry.point || p.rev>entry.point.p.rev))entry.point=v;
             if(f.ready)entry.file=preferredSource(entry.file,v);
             if(f.online)entry.stream=preferredSource(entry.stream,v);
         });
+    });
+    Object.keys(episodes).forEach(function(id){
+        var point=episodes[id].point;
+        if(point)consider(point);
     });
     if(!latest)return;
     var target=partial, slot=latest.slot;
@@ -306,8 +314,11 @@ function seriesPoint(rows,suggest){
     else if(finished(latest.p)){
         // Bulk marking may put the newest revision on an earlier episode.
         var n=slot.episode, next;
-        do{next=episodes[slot.season+':'+(++n)];}while(next && next.done);
-        if(next)target=next.file || partial || (next.stream && canStream(next.stream.f) && next.stream);
+        do{next=episodes[slot.season+':'+(++n)];}while(next && next.point && finished(next.point.p));
+        if(next && next.point){
+            // Play the actual file with the latest position, never another cut at an unrelated time.
+            if(next.point.f.ready || canStream(next.point.f))target=next.point;
+        }else if(next)target=next.file || partial || (next.stream && canStream(next.stream.f) && next.stream);
         else if(!target && suggest)return nextSuggestion(rows,slot.season,n);
     }
     if(!target)return;

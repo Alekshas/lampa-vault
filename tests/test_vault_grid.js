@@ -180,3 +180,38 @@ assert.ok(!JSON.stringify(events.vaultOnlinePoint(71,position)).includes(data.ur
 assert.equal(events.vaultOnlinePoint(72,position),position);
 events.vaultOnlineStart({...data,episode:5});
 assert.equal(events.vaultOnlinePoint(71,position),position);
+
+let resume;
+vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
+    customServer='http://torrserver.invalid';
+    capture(function(rows){
+        rows.forEach(function(t){t.watch=summary(t,true);});
+        return continuation(rows);
+    });
+`,true),{window:{},location:{},capture:v=>resume=v});
+const first={hash:'a',key:'ln-tv-42',archived:true,
+    tracks:[{id:0,name:'S01E01.mkv',online:true},{id:1,name:'S01E02.mkv',online:true}],
+    history:{0:{rev:1,time:300,percent:20}}};
+const second={hash:'b',key:first.key,tracks:[{id:3,name:'S01E01.mkv',ready:true}],
+    history:{3:{rev:2,time:1500,percent:100}}};
+for(const rows of [[first,second],[second,first]]){
+    const target=resume(rows);
+    assert.equal(target.number,2);
+    assert.equal(target.hash,first.hash);
+}
+first.history[0]={rev:3,time:75,percent:5};
+assert.equal(resume([first,second]).label,'С1 · Серия 1 · 01:15');
+second.history[3]={rev:4,time:0,percent:0};
+assert.equal(resume([first,second]),undefined);
+const other=t=>({...t,tracks:[{...t.tracks[0],name:'Другой файл.mkv'}]});
+assert.equal(resume([other(first),other(second)]).hash,first.hash);
+const watched={...second,history:{3:{rev:6,percent:100}},tracks:second.tracks.concat(
+    {id:5,name:'S01E02.mkv',ready:true})};
+watched.history[5]={rev:2,percent:100};
+for(const percent of [0,20]){
+    const target=resume([watched,{...first,history:{1:{rev:5,time:percent?45:0,percent}}}]);
+    assert.equal(target.hash,first.hash);
+    assert.equal(target.number,2);
+    assert.equal(target.time,percent?45:0);
+}
+console.log('Latest episode revision wins across releases, including rewatch and reset, without merging unnamed files');
