@@ -75,8 +75,7 @@ body.platform--browser .ln-back,body.mouse--controll .ln-back{display:block}
 .full-start-new__buttons.ln-actions{flex-wrap:wrap;row-gap:.45em}.ln-actions .ln-card{display:inline-flex!important;align-items:center;justify-content:center;flex:0 1 auto;min-width:0;width:auto!important;max-width:11.5em!important;padding:0 .58em!important;box-sizing:border-box}
 .ln-actions .ln-all{order:-99!important;display:inline-flex!important;align-items:center;justify-content:center;flex:0 0 auto!important;width:auto!important;padding:0 .8em!important;white-space:nowrap}
 .ln-actions .ln-all:not(.focus) span{display:none!important}.ln-actions .ln-all.focus span{display:inline!important}.ln-actions .ln-all svg{width:1.5em!important;height:1.5em!important}
-.ln-actions .ln-card.ln-resume{order:-100!important;background:rgba(22,17,35,.83)!important;color:var(--ln-resume-accent,#dbc9ff)!important;box-shadow:inset 0 0 0 .1em currentColor}
-.ln-actions .ln-card.ln-resume.focus{background:var(--ln-resume-accent,#dbc9ff)!important;color:#1e152d!important;box-shadow:0 0 0 .12em var(--ln-resume-accent,#dbc9ff)}
+.ln-actions .ln-card.ln-resume{order:-100!important}
 .ln-actions .ln-card.ln-scheduled:not(.focus){box-shadow:none;background:rgba(255,255,255,.09)!important;color:#dfdfe5!important}
 .ln-actions .ln-resume .ln-copy,.ln-actions .ln-resume .ln-symbol,.ln-actions .ln-resume b,.ln-actions .ln-resume small{color:inherit!important}
 .ln-actions .ln-resume .ln-symbol{display:flex;justify-content:center;flex:none;width:1.9em}
