@@ -168,12 +168,12 @@ function nextSeasonPoint(rows,season,number,key){
     var next=season+1, active=L && L.Activity && L.Activity.active && L.Activity.active();
     var priority=!!(active && movieKey(active.movie || active.card)===key);
     function planFor(n,known){
-        var plan=seasonPlan(key,n), cached=calendars[key+':'+n];
-        if(cached || !plan || !known(plan)){
-            requestCalendar(key,n,priority,true);
-            plan=seasonPlan(key,n);
+        if(!calendars[key+':'+n]){
+            var hint=seasonPlan(key,n);
+            if(hint && known(hint))return hint;
         }
-        return plan;
+        requestCalendar(key,n,priority,true);
+        return seasonPlan(key,n);
     }
     // Some releases use absolute numbers, have no season, or contain
     // uncatalogued files. A boundary must not silently skip over them.

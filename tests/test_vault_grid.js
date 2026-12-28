@@ -187,7 +187,7 @@ vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
     customServer='http://torrserver.invalid';
     var key='ln-tv-7', fav, timeline;
     L={Favorite:{full:function(){return fav;}},Storage:{get:function(k){return k==='file_view'?timeline:{};}}};
-    capture(function(rows,plans,view,marks,markedAt){
+    capture(function(rows,plans,view,marks,markedAt,mode){
         fav=Object.assign({card:[{id:7,name:'Series',media_type:'tv'}]},marks);
         timeline=view||[];
         vaultDates['mark:7:tv']=markedAt;
@@ -195,6 +195,7 @@ vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
         cache=rows.filter(function(r){return !r.archived;});
         archiveRows=rows.filter(function(r){return r.archived;});
         byArchive[key]=archiveRows;
+        if(mode)return vaultContinuation(key,rows,mode==='suggest');
         return vaultEntries()[0];
     });
 `,true),{window:{},location:{},capture:v=>seasons=v});
@@ -232,6 +233,12 @@ assert.ok(!seasons([],premiere,[{...viewedFinale,episode:undefined}]).watching);
 assert.ok(!seasons([],premiere,[viewedFinale,{...viewedFinale,season:4,episode:1,updated:15}]).watching);
 assert.ok(!seasons([finale],premiere,[{...viewedFinale,season:4,episode:1,percent:40}]).quick);
 assert.ok(!seasons([],premiere,[viewedFinale],{thrown:[7]}).watching);
+const fullCard=(rows,view,mode,marks={})=>seasons(rows,premiere,view,marks,0,mode);
+assert.equal(fullCard([],[viewedFinale],'suggest').action,'search');
+assert.equal(fullCard([],[viewedFinale],'play'),undefined);
+assert.equal(fullCard([season4],[viewedFinale],'play').id,1);
+assert.equal(fullCard([finale],[],'suggest',{thrown:[7]}),undefined);
+assert.equal(fullCard([finale],[{...viewedFinale,season:4,episode:2}],'suggest'),undefined);
 console.log('Confirmed season finales, search, download, local/archived sources and private profile exclusions OK');
 
 let lookup;
