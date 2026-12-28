@@ -107,6 +107,12 @@ assert.equal(profile.entry({history:[7]}).watching,false);
 assert.equal(profile.entry({look:[7]}).watching,true);
 assert.equal(profile.entry({continued:[7]}).watching,true);
 assert.equal(profile.entry({},[road]).watching,true);
+const local={...dl,history:{0:{rev:1,time:295,percent:45}},lastWatched:20,
+    watch:{resume:{hash:'file',id:0,rev:1,label:'04:55'}}};
+assert.equal(profile.entry({},[road],[local]).quick.id,0);
+assert.equal(profile.entry({},[{...road,updated:35}],[local]).quick,undefined);
+assert.equal(profile.entry({viewed:[7]},[],[local]).quick,undefined);
+assert.equal(profile.entry({look:[7]}).quick,undefined);
 assert.equal(profile.entry({thrown:[7]},[road]).watching,false);
 assert.equal(profile.entry({viewed:[7]},[road]).watching,false);
 assert.equal(profile.entry({},[{...road,percent:100}]).watched,true);

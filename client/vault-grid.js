@@ -144,7 +144,8 @@ function vaultCatalog(object){
             warning=lastHeading.warning?' '+lastHeading.warning:'';
         }
         object.title=title;
-        var hint=!preview && !vaultHeld && list.length && !space?' Удерживайте ОК на постере для меню':'';
+        var hint=!preview && !vaultHeld && list.length && !space?
+            (tab===vaultWatching?' Удерживайте ОК для продолжения':' Удерживайте ОК на постере для меню'):'';
         var head=jq('.head__title').first();
         if(head.text()!==title+space+warning+hint){
             head.text(title);
@@ -185,8 +186,10 @@ function vaultCatalog(object){
         var node=e.target;
         if(!node.lvPoster || node.lvNativeMenu || preview)return;
         e.stopImmediatePropagation();
-        if(!content())return;
+        if(!content() || node.lvHeldUntil>Date.now())return;
         comp.last=node;
+        context.watching=tab===vaultWatching;
+        context.selected=function(){return content() && tab===vaultWatching && section<0 && comp.last===node;};
         context.native=function(){
             node.lvNativeMenu=true;
             try{L.Utils.trigger(node,'hover:long');}finally{node.lvNativeMenu=false;}
@@ -372,7 +375,9 @@ function vaultCatalog(object){
             page(object.page,function(data){if(data.results.length)resolve(data);else reject();});
         },
         onInstance:function(item,d){
-            item.use({onEnter:function(){if(content())openCard(d);},onFocus:function(){
+            item.use({onEnter:function(){
+                if(content() && (item.render(true).lvHeldUntil||0)<=Date.now())openCard(d);
+            },onFocus:function(){
                 section=-1;
                 if(d.backdrop_path && L.Background && L.Utils.cardImgBackground)L.Background.change(L.Utils.cardImgBackground(d));
             }});

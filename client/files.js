@@ -207,7 +207,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
     if(movie && movie.title)title=movie.title;
     function fail(msg){if(owns()){back(where);note(msg);}}
     function next(){
-        if(!owns())return;
+        if(!owns() || (resume && resume.current && !resume.current()))return;
         if(pos===rows.length){
             var groups=displayGroups();
             if(warning)note(warning);
@@ -215,6 +215,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(!groups.length)startTasks=true;
             tasks.forEach(function(t){t.watch=summary(t,true);});
             var at=0, index=0, selected, target=remembered||(restart?resume:continuation(tasks));
+            if(resume && resume.quick && target && (target.hash!==resume.hash || target.id!==resume.id))target=null;
             while(at<groups.length && groups[at].remote)at++;
             if(target)groups.forEach(function(g,s){
                 g.items.forEach(function(it,i){it.variants.forEach(function(v){
@@ -573,13 +574,13 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             ask=box;
             L.Controller.collectionSet(ask.el);askFocus(0);
         }
-        function offerOnline(group,it,v,fromStart){
+        function offerOnline(group,it,v,fromStart,quick){
             if(!alive() || ask || busy || picker || !canStream(v.f))return;
             var f=v.f, t=v.t, p=saved(t,f);
             var label=group.title+' · '+it.label;
             var detail=!fromStart && p.time && !finished(p)?'Продолжить с '+clock(p.time):status(v);
             detail='Через TorrServer'+(detail && detail!=='Онлайн'?' · '+detail:'');
-            var box=choiceBox(root,'Смотреть без скачивания?',title+' · '+label,detail,'Да',function(yes){
+            var box=choiceBox(root,quick?'Подключение к TorrServer':'Смотреть без скачивания?',title+' · '+label,detail,'Да',function(yes){
                 if(ask===box)answer(yes);
             },true);
             box.el.addClass('ln-online');
@@ -611,6 +612,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 });
             };
             L.Controller.collectionSet(ask.el);askFocus(0);
+            if(quick)box.start();
         }
         function withVariant(h,id,found){
             if(!alive() || busy || drawerOpen || ask)return;
@@ -1327,7 +1329,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             left:function(){step(-1,0);},right:function(){step(1,0);},
             up:function(){step(0,-1);},down:function(){step(0,1);}});
         L.Controller.toggle('ln_seasons');
-        if(pendingPlay && !closed)offerOnline(g,targetItem,pendingPlay,!!restart);
+        if(pendingPlay && !closed)offerOnline(g,targetItem,pendingPlay,!!restart,resume && resume.quick);
         if(!picker && !preselect && tv && !closed && g){
             calendarView={key:key,paint:function(){
                 if(!alive() || busy || ask || drawerOpen || (page && page.mode==='more'))return;

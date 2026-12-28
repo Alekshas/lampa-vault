@@ -1075,6 +1075,21 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
         press();assert.equal(added,count);assert.equal(launches[2].timeline.time,760);
         assert.equal(launches[2].timeline.hash,launches[0].timeline.hash);
         assert.equal(launches[2].torrent_hash,undefined);assert.equal(removed,false);
+        // A hold on a Vault poster authorizes only the displayed file.
+        const quick={hash:resume.hash,id:resume.id,quick:true};
+        open(tv,'content',{...quick,hash:b.hash});
+        open(tv,'content',{...quick,id:0});
+        assert.equal(launches.length,3);assert.equal(added,count);
+        open(tv,'content',quick);
+        assert.equal(launches.length,4);assert.equal(launches[3].url,launches[2].url);
+        assert.equal(launches[3].timeline.time,760);
+        Object.assign(file,{progress:.35,url:'',online:true});
+        open(tv,'content',quick);
+        assert.equal(added,count+1); // No second OK to request the stream.
+        finish([match]);
+        assert.equal(launches.length,5);assert.match(launches[4].url,/index=8&play$/);
+        assert.equal(launches[4].timeline.time,760);
+        Object.assign(file,original,{online:false});
         delete l.Torserver;delete l.Utils;delete l.Timeline;delete l.Player;
         console.log('Online OK, cancellation, stale reply, file identity, shared resume and completion during confirmation OK');
     }

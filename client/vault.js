@@ -146,7 +146,10 @@ function vaultEntries(){
         })));
         e.progress=p;
         e.caption='';
-        if(point && (!fromProfile || !onlineResume))e.caption=point.label;
+        if(point && (!fromProfile || !onlineResume)){
+            e.caption=point.label;
+            if(e.watching)e.quick=point;
+        }
         else if(onlineResume)e.caption=[online.season!=null?'С'+online.season:'',online.episode?'Серия '+online.episode:'',
             online.time?clock(online.time):online.percent+'%'].filter(Boolean).join(' · ');
         else if(e.watching)e.caption=notices[key]?'':'Смотрю';

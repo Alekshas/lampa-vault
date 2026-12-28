@@ -94,7 +94,12 @@ function vaultLong(node,d,context){
     var key=d.lnGroup||movieKey(d), tasks=fileMatches(key), local=matches(key);
     function current(){return vaultEntries().find(function(e){return e.key===key;})||{};}
     var entry=current();
-    var point=continuation(tasks), rows=[], title=d.title||d.name||(tasks[0]||{}).name;
+    if(context.watching && entry.quick){
+        node.lvHeldUntil=Date.now()+700;
+        vaultHoldSeen();
+        return openSeasons(key,context.where,{hash:entry.quick.hash,id:entry.quick.id,quick:true,current:context.selected});
+    }
+    var point=!context.watching && continuation(tasks), rows=[], title=d.title||d.name||(tasks[0]||{}).name;
     function restore(){
         if(!context.dead && document.body.contains(node)){
             L.Controller.collectionFocus(node,context.root());
