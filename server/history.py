@@ -56,7 +56,7 @@ HOME_MARKS = ('look','viewed','scheduled','continued','thrown')
 HOME_BATCH = 100
 
 
-def home_payload(kind, item_id, value, changed):
+def home_payload(kind, item_id, value, changed, history_tail=False):
     if value is None:
         check(kind!='time')
         return None
@@ -76,6 +76,8 @@ def home_payload(kind, item_id, value, changed):
     else:
         check(value.get('source') in ('cub','tmdb'))
         clean = dict(id=int(item_id),source=value['source'])
+        if history_tail:
+            clean['historyTail'] = True
         if kind=='mark':
             check(value.get('mark') in HOME_MARKS)
             clean['mark'] = value['mark']
@@ -116,16 +118,25 @@ def home_sync(path, d):
         if seed and match[1]!='time':
             stamp = 0
         stamp = min(stamp,now)
-        batch.append((key,stamp,home_payload(match[1], match[2], event['value'], stamp)))
+        removed = event.get('restoreRemovedAt')
+        if removed is not None:
+            # Recover undated history at the end of the list. Never interpret a
+            # backup as a new watch or restore a later, deliberate removal.
+            check(not seed and match[1]=='history' and stamp==0 and event['value'] is not None and
+                  type(removed) is int and 0<removed<=now)
+        payload = home_payload(match[1], match[2], event['value'], stamp, removed is not None)
+        batch.append((key,stamp,payload,removed))
     with closing(sqlite3.connect(path)) as db, db:
         db.execute('BEGIN IMMEDIATE' if batch else 'BEGIN')
         top = db.execute('SELECT COALESCE(MAX(rev),0) FROM home_sync').fetchone()[0]
         if since>top:
             return dict(reset=True)
         corrections = []
-        for key, stamp, payload in batch:
+        for key, stamp, payload, removed in batch:
             old = db.execute('SELECT rev,changed,payload FROM home_sync WHERE item=?',(key,)).fetchone()
-            if old and stamp<=old[1]:
+            if removed is not None:
+                check(old and old[2] is None and old[1]==removed)
+            elif old and stamp<=old[1]:
                 # The client may have skipped this revision while a local edit was queued.
                 if not seed and old[0]<=since and payload!=old[2]:
                     corrections.append([key,json.loads(old[2]) if old[2] else None])

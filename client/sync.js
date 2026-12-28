@@ -11,10 +11,21 @@ function homeSync(){
     // local lists. Replay the server once, without re-seeding from that copy.
     var out=state.out || {}, cursor=state.restored ? state.cursor || 0 : 0, offset=state.offset || 0;
     function local(){
-        var enabled=!(L.Account && L.Account.Permit && L.Account.Permit.sync) && L.Timeline.filename()==='file_view';
+        var enabled=vaultLocal();
         if(!enabled && !cloud)note('Синхронизация NAS приостановлена. В Lampa включена синхронизация CUB.');
         cloud=!enabled;
         return enabled;
+    }
+    // Torrents and Online pass a history limit to Favorite.add. Its eviction
+    // events look just like manual removals, so prevent eviction at the source.
+    var add=L.Favorite.add;
+    if(typeof add==='function'){
+        try{
+            L.Favorite.add=function(type,card,limit){
+                if(type==='history' && limit && vaultLocal())arguments[2]=0;
+                return add.apply(this,arguments);
+            };
+        }catch(e){ /* Some Lampa builds expose a read-only API. */ }
     }
     function persist(){
         L.Storage.set(slot,{out:out,cursor:cursor,imported:state.imported,offset:offset,restored:state.restored},true);
@@ -102,11 +113,13 @@ function homeSync(){
                 return;
             }
             var groups=type==='mark'?marks:[type], target=data && (data.mark || type);
+            var tail=type==='history' && data && data.historyTail;
+            if(tail)delete data.historyTail;
             var card=fav.card.find(function(c){return String(c.id)===id;});
             groups.forEach(function(group){
                 var ids=fav[group] || (fav[group]=[]);
                 var pos=ids.findIndex(function(n){return String(n)===id;});
-                if(group===target && pos===0 && card)return;
+                if(group===target && card && (tail?pos===ids.length-1 && pos>=0:pos===0))return;
                 if(pos>=0){ids.splice(pos,1);removed[id]=true;changed=true;}
                 if(group===target){
                     if(!card){
@@ -114,7 +127,8 @@ function homeSync(){
                         delete card.mark;
                         fav.card.push(card);
                     }
-                    ids.unshift(card.id);
+                    if(tail)ids.push(card.id);
+                    else ids.unshift(card.id);
                     changed=true;
                 }
             });

@@ -41,7 +41,7 @@ function device(source,mem=empty(),opts={}){
         Utils:{hash},Player:{listener:{follow(k,f){events[k]=f}}},
         Listener:{follow(k,fn){events[k]=fn},send(k,e){if(events[k])events[k](e)}},
         Storage:{get(k,def){return mem[k]??(def==='{}'?{}:def)},set(k,v){mem[k]=structuredClone(v)}},
-        Favorite:{full:()=>mem.favorite,read(quiet){assert.equal(quiet,true)}},
+        Favorite:{full:()=>mem.favorite,read(quiet){assert.equal(quiet,true)},add:opts.add},
         Timeline:{filename:()=>'file_view',read(){}},Noty:{show(s){notices.push(s)}},
         Account:{Permit:{sync:!!opts.cloud}}
     };
@@ -98,6 +98,8 @@ function device(source,mem=empty(),opts={}){
         L.Listener.send('state:changed',{target:'favorite',reason:'update',type,card:movie,method:remove?'remove':'add'});
     };
     d.events=events;
+    d.favorite=L.Favorite;
+    d.permit=L.Account.Permit;
     d.api=api;
     d.visible=target=>dom.visible.forEach(fn=>fn({target}));
     return d;
@@ -240,6 +242,66 @@ async function main(){
     assert.equal(b.mem.file_view[7].time,0);
     console.log('PASS outage, offline restart, reconnect, deletion, lost acknowledgement, retry and explicit zero');
     await externalTorrent(source);
+    await longHistory(source);
+}
+
+async function longHistory(source){
+    const tv=device(source,empty(),{add(type,item,limit){
+        // Like Lampa, publish identical removals for overflow and manual edits.
+        assert.equal(this,tv.favorite);
+        tv.change(type,item.id);
+        if(limit)for(const id of tv.mem.favorite[type].slice(limit))tv.change(type,id,true);
+    }});
+    await tv.drain();
+    for(let id=10001;tv.mem.favorite.history.length<113;id++)tv.change('history',id);
+    await tv.drain();
+    const prior=tv.mem.favorite.history.slice();
+    tv.favorite.add('history',card(20001),100);
+    await tv.drain();
+    const other=device(source);
+    await other.drain();
+    assert.deepEqual(other.mem.favorite.history,[20001,...prior]);
+    assert(!tv.requests.some(r=>r.changes.some(c=>c.key.startsWith('history:')&&c.value===null)));
+    tv.change('history',prior.at(-1),true);
+    await tv.drain();await other.poll();
+    assert.deepEqual(other.mem.favorite.history,[20001,...prior.slice(0,-1)]);
+    const last=prior.at(-1), key='history:'+last;
+    const snapshot=await fetch(server+'/_nas/sync',{method:'POST',
+        headers:{Origin:client,'X-Lampa-Vault':'1','Content-Type':'application/json'},
+        body:JSON.stringify({since:other.mem[slot].cursor-1,changes:[],dates:true})});
+    const removedAt=(await snapshot.json()).dates[key];
+    assert.ok(removedAt);
+    const restore={key,at:0,restoreRemovedAt:removedAt,value:{title:'Recovered',source:'tmdb'}};
+    async function recover(changes,status){
+        const r=await fetch(server+'/_nas/sync',{method:'POST',
+            headers:{Origin:client,'X-Lampa-Vault':'1','Content-Type':'application/json'},
+            body:JSON.stringify({since:0,changes})});
+        assert.equal(r.status,status);
+    }
+    await recover([{...restore,key:'wath:'+last}],400);
+    await recover([restore,{...restore,key:'history:20001'}],400);
+    await recover([restore],200);
+    await recover([restore],400);
+    await other.poll();
+    assert.deepEqual(other.mem.favorite.history,[20001,...prior]);
+    const fresh=device(source);
+    await fresh.drain();
+    assert.deepEqual(fresh.mem.favorite.history,[20001,...prior]);
+    assert(!fresh.mem.favorite.card.find(c=>c.id===last).historyTail);
+    console.log('PASS conditional history restoration at the tail, atomic conflict and repeat protection');
+
+    // Keep the receiver, extra arguments and return value of other plugins.
+    const add=function(type,item,limit,extra){return [this===probe.favorite,limit,extra];};
+    const probe=device(source,empty(),{add,cloud:true});
+    assert.deepEqual(probe.favorite.add('history',card(1),100,'arg'),[true,100,'arg']);
+    probe.permit.sync=false;
+    assert.deepEqual(probe.favorite.add('history',card(1),100,'arg'),[true,0,'arg']);
+    assert.deepEqual(probe.favorite.add('wath',card(1),100,'arg'),[true,100,'arg']);
+    probe.permit.sync=true;
+    assert.deepEqual(probe.favorite.add('history',card(1),100,'arg'),[true,100,'arg']);
+    const disabled=device(source.replace('"syncOrigin":'+JSON.stringify(client),'"syncOrigin":null'),empty(),{add});
+    assert.equal(disabled.favorite.add,add);
+    console.log('PASS 113 history entries, torrent launch, manual removal, CUB and disabled sync');
 }
 
 async function externalTorrent(source){
