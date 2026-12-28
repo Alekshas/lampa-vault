@@ -64,6 +64,33 @@ assert.equal(vaultLabel(fresh,1).text,'8,0\u00a0КБ');
 assert.equal(list[0],movie);
 console.log('Library tabs, typed keys, filters, sorting, archived sources and transfer labels OK');
 
+// Holding OK opens the drawer. Playing or searching requires a second, explicit choice.
+function posterActions(quick){
+    let rows;
+    const calls=[];
+    vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'),`
+        L={Favorite:{toggle:function(type){record(type);}}};
+        vaultEntries=function(){return [{key:'ln-tv-9',watching:true,autoWatching:true,quick:quick}];};
+        fileMatches=function(){return [{}];};
+        vaultDrawer=function(o){capture(o.rows);};
+        openSeasons=function(key,where,resume){record([key,where,resume.id,resume.quick]);};
+        findRelease=function(key){record(key);};
+        vaultLong({}, {id:9,lnGroup:'ln-tv-9',name:'Series'}, {watching:true,where:'content'});
+    `,true),{window:{},location:{},quick,capture:r=>rows=r,record:v=>calls.push(v)});
+    assert.deepEqual(calls,[]);
+    return {rows,calls};
+}
+const held=posterActions({hash:'x',id:7,label:'С2 · Серия 5 · 02:30'});
+assert.deepEqual(Array.from(held.rows,r=>r.title),
+    ['Продолжить','Файлы','Убрать из «Смотрю»','Просмотрено','Нравится']);
+held.rows[0].run();
+assert.deepEqual(Array.from(held.calls[0]),['ln-tv-9','content',7,true]);
+const release=posterActions({action:'search',season:2,number:6});
+assert.equal(release.rows[0].title,'Найти серию');
+release.rows[0].run();
+assert.deepEqual(release.calls,['ln-tv-9']);
+console.log('Hold opens actions before local playback or episode search');
+
 let home;
 vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
     var main={component:'main',activity:{}}, redraws=0, controller='items_line';

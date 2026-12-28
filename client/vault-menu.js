@@ -9,7 +9,6 @@ var vaultIcons={
     filter:vaultLine('M2 7H6M10 7H22M2 17H14M18 17H22M10 7A2 2 0 1 1 6 7 2 2 0 1 1 10 7M18 17A2 2 0 1 1 14 17 2 2 0 1 1 18 17'),
     later:vaultLine('M6 4Q6 2.7 7.3 2.7H16.7Q18 2.7 18 4V21L12 16.8 6 21Z'),
     heart:vaultLine('M12 21L3.8 13Q-1 7 4.5 3.8 8 1.7 12 6 16 1.7 19.5 3.8 25 7 20.2 13Z'),
-    lists:vaultLine('M3 5H4M3 12H4M3 19H4M9 5H21M9 12H21M9 19H21'),
     eye:vaultLine('M2 12Q12 -3 22 12Q12 27 2 12ZM15 12A3 3 0 1 1 9 12 3 3 0 1 1 15 12'),
     more:vaultLine('M4 12h1m6.5 0h1m6.5 0h1'),fresh:'<i class="lv-dot"></i>',
     trash:vaultLine('M3 6H21M9 6V3H15V6M5 6L6 21H18L19 6M10 10V17M14 10V17')
@@ -94,13 +93,7 @@ function vaultLong(node,d,context){
     var key=d.lnGroup||movieKey(d), tasks=fileMatches(key), local=matches(key);
     function current(){return vaultEntries().find(function(e){return e.key===key;})||{};}
     var entry=current();
-    if(context.watching && entry.quick){
-        node.lvHeldUntil=Date.now()+700;
-        vaultHoldSeen();
-        if(entry.quick.action==='search')return findRelease(key,{movie:d},function(){});
-        return openSeasons(key,context.where,{hash:entry.quick.hash,id:entry.quick.id,quick:true,current:context.selected});
-    }
-    var point=!context.watching && continuation(tasks), rows=[], title=d.title||d.name||(tasks[0]||{}).name;
+    var point=context.watching?entry.quick:continuation(tasks), rows=[], title=d.title||d.name||(tasks[0]||{}).name;
     function restore(){
         if(!context.dead && document.body.contains(node)){
             L.Controller.collectionFocus(node,context.root());
@@ -137,28 +130,28 @@ function vaultLong(node,d,context){
         vaultGridRefresh();
         restore();
     }
-    function status(kind,label,icon,detail){
+    function status(kind,label,icon){
         var checked=!!entry[kind];
         if(kind==='watched' && entry.autoWatched)return {title:label,icon:icon,checked:true,subtitle:'По истории',
             stay:true,run:function(){note('Фильм досмотрен. Этот статус определяется по истории просмотра.');}};
-        return {title:detail && checked?'Убрать из «'+label+'»':label,icon:icon,checked:checked,run:function(){change(kind);}};
+        if(checked)label=(kind==='liked' || kind==='watched'?'Снять «':'Убрать из «')+label+'»';
+        return {title:label,icon:icon,checked:checked,run:function(){change(kind);}};
     }
-    function lists(render,index){
-        var options=[status('watching','Смотрю',vaultIcons.play,true),
-            status('watched','Просмотрено',vaultIcons.eye,true)];
-        if(vaultCanWait(entry) || entry.later)options.unshift(status('later','На потом',vaultIcons.later,true));
-        options[0].heading='Мои списки';
-        render(options,0,function(redraw){redraw(rows,index);});
-    }
-    if(point)rows.push({title:'Продолжить',icon:point.online?vaultIcons.stream:vaultIcons.play,subtitle:point.label,
-        run:function(){openSeasons(key,context.where,point);}});
+    if(point && point.action==='search')rows.push({title:'Найти серию',icon:vaultIcons.search,
+        subtitle:'С'+point.season+' · Серия '+point.number,run:function(){findRelease(key,{movie:d},restore);}});
+    else if(point)rows.push({title:'Продолжить',icon:point.online?vaultIcons.stream:vaultIcons.play,subtitle:point.label,
+        run:function(){
+            var resume=context.watching?{hash:point.hash,id:point.id,quick:true,current:context.selected}:point;
+            openSeasons(key,context.where,resume);
+        }});
     if(tasks.length)rows.push({title:'Файлы',icon:diskIcon,
         run:function(){openFiles(key,context.where,true);}});
     if(!d.lnLocal && vaultKnown(d) && vaultLocal() && L.Favorite && L.Favorite.toggle){
-        if(vaultCanWait(entry))rows.push(status('later','На потом',vaultIcons.later));
-        var like=status('liked','Нравится',vaultIcons.heart);
-        like.divider=!!tasks.length;
-        rows.push(like,{title:'Мои списки',icon:vaultIcons.lists,stay:true,run:lists});
+        var first=rows.length;
+        if(vaultCanWait(entry) || entry.later)rows.push(status('later','На потом',vaultIcons.later));
+        rows.push(status('watching','Смотрю',vaultIcons.play),status('watched','Просмотрено',vaultIcons.eye),
+            status('liked','Нравится',vaultIcons.heart));
+        rows[first].divider=first>0;
     }
     if(context.native && !d.lnLocal)rows.push({title:'Ещё',icon:vaultIcons.more,divider:!!rows.length,run:function(){
         restore();
