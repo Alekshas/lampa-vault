@@ -261,7 +261,10 @@ function vaultCatalog(object){
         comp.active=comp.added=0;
         comp.total_pages=object.page=1;
         comp.next_wait=false;
-        comp.scroll.reset();
+        // Lampa calculates visibility during build. An animated reset would
+        // measure the new cards at the previous tab's scroll position.
+        if(comp.scroll.immediate)comp.scroll.immediate(comp.body);
+        else comp.scroll.reset();
         focusTab(focus);
         populate(false);
     }
