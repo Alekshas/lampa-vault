@@ -598,6 +598,30 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 });
             },restore);
         }
+        function unlinkArchive(t){
+            var parts=tv?seasonGroups([t]):[], choices=[];
+            function confirm(label,ids){
+                if(!alive() || busy || ask)return;
+                var heading=ids?'Отвязать от раздела «'+label+'»?':'Отвязать раздачу от карточки?';
+                var box=choiceBox(root,heading,t.name,'История, таймкоды и файлы сохранятся. В TorrServer ничего не изменится.',
+                    'Отвязать',function(yes){if(ask===box)answer(yes);});
+                box.unlink={hash:t.hash,key:key,sourceRev:t.sourceRev,confirm:true,ids:ids};
+                ask=box;
+                L.Controller.collectionSet(box.el);askFocus(0);
+            }
+            if(parts.length<2)return confirm('',null);
+            parts.forEach(function(part){
+                var ids=[];
+                part.items.forEach(function(item){
+                    item.variants.forEach(function(v){ids.push(v.f.id);});
+                });
+                choices.push(card(part.title,counted(ids.length,'файл','файла','файлов'),function(){
+                    confirm(part.title,ids);
+                },'','Остальные разделы сохранят связь с этой раздачей'));
+            });
+            choices.push(card('Вся раздача','',function(){confirm('',null);},'ln-danger','Убрать связь со всей карточкой'));
+            panel('Что отвязать?',choices,function(){taskPage(t.hash);},'archive');
+        }
         function taskPage(h,keepTop,selectedFile){
             var t=currentTask(h);
             if(!alive())return;
@@ -625,6 +649,9 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                     panel(t.name,files.map(movieAction),function(){taskPage(h);},'archive');
                 }));
                 options.push(card('Найти другую раздачу',t.restorable?'':'Эту ссылку нельзя использовать повторно',searchFiles));
+                if(!preview && !t.qbtOffline && t.sourceRev)options.push(card('Отвязать раздачу','',function(){
+                    unlinkArchive(t);
+                },'ln-danger','Убрать связь в Vault, сохранив историю и файлы'));
                 panel('Сохранённая раздача · '+t.name,options,solo?exit:releases,'archive',2,0,keepTop);
                 return;
             }
@@ -990,12 +1017,13 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 busy=false;
                 if(route==='delete')note('Раздача удалена через qBittorrent');
                 if(route==='cancel')note('Загрузка отменена');
+                if(route==='unlink')note(payload.ids?'Связь с разделом убрана':'Раздача отвязана от карточки');
                 if(alive())reload();else refresh(function(){invalidate();});
             },function(msg){busy=false;if(!closed){describe();note(msg);}});
         }
         function answer(yes){
             if(!ask || !alive() || busy)return;
-            if(yes && (ask.token || ask.cancelTask || ask.download) && (document.hidden || !ask.el[0].getClientRects().length ||
+            if(yes && (ask.token || ask.cancelTask || ask.download || ask.unlink) && (document.hidden || !ask.el[0].getClientRects().length ||
                 (L.Controller.enabled && L.Controller.enabled().name!=='ln_seasons')))yes=false;
             if(yes && ask.start)return ask.start();
             var box=ask;ask=null;
@@ -1004,6 +1032,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(box.stop)box.stop();
             if(yes && box.token)change('delete',{token:box.token,confirm:true});
             if(yes && box.cancelTask)change('cancel',box.cancelTask);
+            if(yes && box.unlink)change('unlink',box.unlink);
         }
         function askFocus(i){if(ask)choiceFocus(ask,i);}
         function cancelEmpty(t){

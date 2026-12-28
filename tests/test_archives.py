@@ -43,6 +43,58 @@ class SavedSourceTest(unittest.TestCase):
         row = vault.dispatch('files', dict(hash=self.h))
         return dict(archive=self.h, pick=True, key=self.key, sourceRev=row['sourceRev'])
 
+    def test_unlink_requires_current_archive_and_never_touches_qbt_or_positions(self):
+        release = self.archived_release()
+        request = dict(hash=self.h, key=self.key, sourceRev=release['sourceRev'], confirm=True, ids=[0])
+        for change in (dict(confirm=1), dict(key='ln-tv-124'), dict(sourceRev=True),
+                       dict(sourceRev=request['sourceRev']+1), dict(ids=[False]), dict(ids=[0,0]),
+                       dict(ids=[1]), dict(ids=[]), dict(ids=[0,2]), dict(extra=True)):
+            self.assertRaises(vault.Issue, vault.dispatch, 'unlink', dict(request, **change))
+        with patch.object(vault, 'PREVIEW', True):
+            self.assertRaises(vault.Issue, vault.dispatch, 'unlink', request)
+        with patch.object(vault, 'get', return_value={'hash':self.h}):
+            self.assertRaises(vault.Issue, vault.dispatch, 'unlink', request)
+        vault.dispatch('unlink', request)
+        vault.init_history()
+        row, = vault.dispatch('list', {})['archives']
+        self.assertEqual([f['id'] for f in row['tracks']], [2])
+        self.assertEqual([f['id'] for f in archives.find(vault.DB,self.h)['videos']], [0,2])
+        self.assertNotIn('hidden', row)
+        self.assertGreater(row['sourceRev'], request['sourceRev'])
+        for route, data in [('unlink',request), ('online',self.request), ('add',self.start), ('add',release)]:
+            self.assertRaises(vault.Issue, vault.dispatch, route, data)
+        vault.dispatch('unlink',dict(request, sourceRev=row['sourceRev'], ids=None))
+        for query in ({}, dict(scope=self.key)):
+            self.assertFalse(vault.dispatch('list',query)['archives'])
+        with patch.object(vault,'q',side_effect=vault.Unavailable('offline')):
+            self.assertFalse(vault.dispatch('list',{})['archives'])
+        self.assertRaises(vault.Issue, vault.dispatch, 'files', dict(hash=self.h))
+        self.assertEqual(vault.history(self.h)['0'], self.point)
+        self.assertFalse(any(fields for _,fields in self.calls))
+
+    def test_partial_unlink_preserves_manifest_and_skipped_season_stays_hidden(self):
+        release = self.archived_release()
+        vault.dispatch('unlink',dict(hash=self.h,key=self.key,confirm=True,ids=[2],sourceRev=release['sourceRev']))
+        ticket = vault.dispatch('add', self.start)
+        self.t['infohash_v1'] = self.h
+        vault.dispatch('choose',dict(ticket,ids=[0],restore=self.first))
+        current = vault.dispatch('files',dict(hash=self.h))
+        self.assertFalse(any(f.get('archived') for f in current['files']))
+        self.assertEqual(current['history']['0'],self.point)
+        self.remove()
+        self.assertEqual([f['id'] for f in vault.dispatch('files',dict(hash=self.h))['files']], [0])
+
+    def test_unlink_does_not_interrupt_an_authorized_player_save(self):
+        release = self.archived_release()
+        grant = vault.dispatch('online', self.request)
+        vault.dispatch('unlink',dict(hash=self.h,key=self.key,confirm=True,ids=None,sourceRev=release['sourceRev']))
+        self.assertRaises(vault.Issue, vault.dispatch, 'online', self.request)
+        report = dict(source='handler',session=39,online=grant['proof'])
+        vault.dispatch('progress',dict(hash=self.h,id=0,rev=self.point['rev'],action='save',
+                                     time=810,duration=1440,percent=56,report=report))
+        self.assertEqual(vault.history(self.h)['0']['time'],810)
+        self.assertFalse(vault.dispatch('list',{})['archives'])
+
     def test_persistent_archive_keeps_legacy_identity_but_never_counts_as_download(self):
         self.remove()
         vault.init_history()
@@ -279,6 +331,19 @@ class CaptureTest(unittest.TestCase):
         self.assertGreater(revision(), first)
         self.assertEqual(vault.dispatch('files', dict(hash=self.h))['sourceRev'], revision())
         self.assertFalse(vault.history(self.h))
+
+    def test_automatic_import_cannot_restore_an_unlinked_source(self):
+        second = dict(self.pick, name='series/S02E01.mkv', id=2, season=2)
+        for entry in (self.pick, second):
+            vault.dispatch('source',entry)
+        before = vault.dispatch('files',dict(hash=self.h))
+        vault.dispatch('unlink',dict(hash=self.h,key=self.key,confirm=True,ids=None,sourceRev=before['sourceRev']))
+        vault.dispatch('source',dict(hash=self.h,key=self.key,title='Series',addedOn=555,
+                         files=[{k:v for k,v in entry.items() if k not in ('key','hash')} for entry in (self.pick,second)]))
+        self.assertFalse(vault.dispatch('list',{})['archives'])
+        vault.dispatch('source',second)
+        restored = vault.dispatch('files',dict(hash=self.h))
+        self.assertEqual([f['season'] for f in restored['files']], [2])
 
     def test_damaged_row_is_quarantined_not_overwritten(self):
         vault.dispatch('source',self.pick)

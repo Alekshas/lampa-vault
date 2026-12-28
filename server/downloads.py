@@ -315,7 +315,7 @@ def add(d):
     source = archives.find(DB,h)
     check(not source or source['key']==key, 'Раздача относится к другой карточке')
     if 'archive' in d:
-        check(source and source['restorable'], 'Нет сохранённой публичной раздачи. Найдите другую.')
+        check(source and source['hidden'] != '*' and source['restorable'], 'Нет сохранённой публичной раздачи. Найдите другую.')
         if restore is not None:
             check(archives.same_file(source, restore['name'], restore['size'], restore['id']),
                   'Выбранного файла нет в сохранённой раздаче.')
@@ -1063,7 +1063,9 @@ def mirror_source(t, manifest, source):
     if PREVIEW or PICK in flags(t) or not key or not videos:
         return source
     h = t['hash']
-    same = source and not source['torrserverArchive'] and source['addedOn'] == (t.get('added_on') or 0)
+    selected = selected_ids(manifest)
+    same = (source and not source['torrserverArchive'] and source['addedOn'] == (t.get('added_on') or 0)
+            and not selected.intersection(archives.hidden_ids(source)))
     retry, delay = privacy_retry.get(h, (0, 0))
     if same and (not source['unverified'] or retry > time.monotonic()):
         return source
@@ -1083,7 +1085,7 @@ def mirror_source(t, manifest, source):
     else:
         privacy_retry.pop(h,None)
     try:
-        archives.mirror(DB, t, key, videos, source, public)
+        archives.mirror(DB, t, key, videos, source, public, selected)
         return archives.find(DB,t['hash'])
     except sqlite3.Error:
         print('Vault source snapshot deferred', flush=True)
@@ -1113,7 +1115,7 @@ def saved_extras(source, key):
     if not source or not source['restorable'] or PREVIEW or source['key'] != key:
         return {}
     return {(f['id'], f['name'], f['size']): dict(archived=True, online=online_enabled(), size=f['size'])
-            for f in source['videos'] if source['archivedAt'] or f.get('lastUsed')}
+            for f in archives.linked(source) if source['archivedAt'] or f.get('lastUsed')}
 
 
 def with_counts(t, metadata=None, source=None):
@@ -1352,7 +1354,7 @@ def confirmed_delete(d):
 
 # A mutation may partly succeed even when its HTTP response is lost.
 # Increment under LOCK before the first write to invalidate in-flight reads.
-CATALOG_WRITES = {'source','cancel','add','choose','resume','discard','delete','season'}
+CATALOG_WRITES = {'source','cancel','add','choose','resume','discard','delete','season','unlink'}
 catalog_revision = 0
 
 
@@ -1378,7 +1380,7 @@ def list_catalog(d):
                 forget_start(h)
         # One SQLite snapshot per list. Never hold the qBittorrent lock here.
         sources = archives.sources(DB, scope=scope)
-        saved = {h for h in sources.keys() - live if not sources[h].get('damaged')}
+        saved = {h for h in sources.keys() - live if not sources[h].get('damaged') and sources[h]['hidden'] != '*'}
         if scope is None and not PREVIEW:
             missing = {h for h in saved if not sources[h]['archivedAt']} - {t['hash'] for t in inventory}
             if missing:
@@ -1429,7 +1431,8 @@ def list_catalog(d):
 
 def offline_archive(scope):
     # No local playback links, deletion inferences or queue mutations on failure.
-    saved = {h:s for h,s in archives.sources(DB, scope=scope).items() if not s.get('damaged')}
+    saved = {h:s for h,s in archives.sources(DB, scope=scope).items()
+             if not s.get('damaged') and s['hidden'] != '*'}
     metadata = library_metadata(saved, summary=scope is not None)
     rows = [dict(archives.row(s, metadata[h], enabled=not PREVIEW, online=online_enabled()),qbtOffline=True)
             for h,s in saved.items()]
@@ -1444,12 +1447,16 @@ def service_status():
 
 def archived_request(source, route, d):
     h = source['hash']
+    # Allow only an already issued playback grant to finish saving its position.
+    finishing = route == 'progress' and isinstance(d.get('report'),dict) and 'online' in d['report']
+    check(finishing or source['hidden'] != '*', 'Раздача больше не привязана к карточке.')
     if route == 'files':
         return dict(archives.row(source, library_metadata([h])[h], enabled=not PREVIEW,
                                  online=online_enabled(), details=True), instance=INSTANCE)
     i = d.get('id')
     check(type(i) is int)
-    file = next((f for f in source['videos'] if f['id'] == i), None)
+    videos = source['videos'] if finishing else archives.linked(source)
+    file = next((f for f in videos if f['id'] == i), None)
     check(file, 'Нет такого файла в сохранённой раздаче.')
     item = dict(index=i, name=file['name'], size=file['size'])
     if route == 'online':
@@ -1492,6 +1499,9 @@ def dispatch(route, d):
             raise
         offline = True
         t = None
+    if route == 'unlink':
+        check(not t, 'Раздача уже добавлена в qBittorrent. Список изменился.')
+        return archives.unlink(DB, archives.find(DB,h), d)
     if route in ('files', 'online', 'progress') and not d.get('selection') and (not t or not visible(t)):
         saved = archives.find(DB, h)
         if saved:

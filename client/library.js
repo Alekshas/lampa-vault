@@ -107,7 +107,7 @@ function call(route, data, ok, fail) {
         try { res=JSON.parse(x.responseText); }
         catch(e) { error('Нет ответа от '+pluginName+'. Проверьте контейнеры.'); return; }
         if(x.status!==200 || res.error) return error(res.error || 'Ошибка NAS');
-        if(reading && /^(add|choose|discard|cancel|resume|delete|progress|season)$/.test(route))reading.dirty=true;
+        if(reading && /^(add|choose|discard|cancel|resume|delete|progress|season|unlink)$/.test(route))reading.dirty=true;
         ok(res);
     };
     x.onerror=x.ontimeout=function(){error('Нет соединения с '+pluginName);};

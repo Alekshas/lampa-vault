@@ -22,6 +22,9 @@ def init(path):
             # A previous denial may mean either private or not yet verified.
             db.execute("ALTER TABLE saved_sources ADD COLUMN privacy INTEGER")
             db.execute("UPDATE saved_sources SET privacy=0 WHERE reusable=1")
+        if 'hidden' not in columns:
+            # Keep the canonical manifest intact for identity and history checks.
+            db.execute("ALTER TABLE saved_sources ADD COLUMN hidden TEXT NOT NULL DEFAULT '[]'")
         db.execute('CREATE INDEX IF NOT EXISTS source_item ON saved_sources(item)')
 
 
@@ -39,27 +42,66 @@ def identity(f):
     return {k:f[k] for k in ('id', 'name', 'size')}
 
 
-def enrich(videos, source):
+def hidden_ids(source):
     if not source:
-        return
+        return set()
+    if source['hidden'] == '*':
+        return {f['id'] for f in source['videos']}
+    return set(source['hidden'])
+
+
+def linked(source):
+    hidden = hidden_ids(source)
+    return [f for f in source['videos'] if f['id'] not in hidden]
+
+
+def unlink(path, source, data):
+    """An explicit change to a saved link, never a qBittorrent operation."""
+    check(set(data) == {'hash','key','sourceRev','ids','confirm'} and data['confirm'] is True)
+    check(source and source['hidden'] != '*' and source['key'] == data['key']
+          and type(data['sourceRev']) is int and data['sourceRev'] == source['sourceRev'],
+          'Связь с раздачей изменилась. Откройте список заново.')
+    ids = data['ids']
+    value = '*'
+    if ids is not None:
+        check(source['key'].startswith('ln-tv-') and isinstance(ids, list) and ids
+              and all(type(i) is int for i in ids) and len(ids) == len(set(ids)))
+        # A partial action may never silently detach the entire card.
+        check(set(ids) < {f['id'] for f in linked(source)}, 'Состав сезонов изменился. Откройте список заново.')
+        value = encode(sorted(hidden_ids(source).union(ids)))
+    with closing(sqlite3.connect(path)) as db, db:
+        changed = db.execute("""UPDATE saved_sources SET hidden=?,version=version+1
+            WHERE torrent=? AND item=? AND version=?""",
+            (value, data['hash'], data['key'], data['sourceRev']))
+        check(changed.rowcount == 1, 'Раздача изменилась. Откройте список заново.')
+    return dict(ok=True)
+
+
+def enrich(videos, source, selected):
+    if not source:
+        return []
+    hidden, keep = hidden_ids(source), []
     by_id = {f['id']:f for f in source['videos']}
     for f in videos:
         previous = match(source['videos'],f) if source['torrserverArchive'] else by_id.get(f['id'])
         if previous and previous['size'] == f['size'] and same_path(previous['name'], f['name']):
+            if previous['id'] in hidden and f['id'] not in selected:
+                keep.append(f['id'])
             for field in ('lastUsed', 'season', 'episode'):
                 if field in previous:
                     f[field] = previous[field]
+    return keep
 
 
 def encode(videos):
     return json.dumps(videos, ensure_ascii=False, separators=(',', ':'))
 
 
-def mirror(path, task, key, videos, previous, public):
+def mirror(path, task, key, videos, previous, public, selected):
     """Keep a shadow while downloading. No DELETE or change to progress."""
-    enrich(videos, previous)
+    hidden = enrich(videos, previous, selected)
     with closing(sqlite3.connect(path)) as db, db:
-        store_source(db, task, key, videos, public, previous['archivedAt'] if previous else 0, 'qbt')
+        store_source(db, task, key, videos, public, previous['archivedAt'] if previous else 0, 'qbt', hidden)
 
 
 def display_name(name):
@@ -67,18 +109,19 @@ def display_name(name):
     return name if valid_name(name, 512) else 'Раздача'
 
 
-def store_source(db, task, key, videos, public, removed, origin):
+def store_source(db, task, key, videos, public, removed, origin, hidden):
     check(all(valid_name(f['name'], 4096) for f in videos),
           'Не удалось безопасно сохранить имена файлов. Проверьте раздачу.')
     result = db.execute("""INSERT INTO saved_sources
-        (torrent,item,name,reusable,manifest,added,removed,origin,privacy)
-        VALUES (?,?,?,?,?,?,?,?,?)
+        (torrent,item,name,reusable,manifest,added,removed,origin,privacy,hidden)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(torrent) DO UPDATE SET
         name=excluded.name, reusable=excluded.reusable, manifest=excluded.manifest,
         added=excluded.added, removed=excluded.removed, origin=excluded.origin,
-        privacy=excluded.privacy, version=version+1 WHERE item=excluded.item""",
+        privacy=excluded.privacy, hidden=excluded.hidden, version=version+1 WHERE item=excluded.item""",
         (task['hash'], key, display_name(task['name']), public is True, encode(videos),
-         task.get('added_on') or 0, removed, origin, None if public is None else not public))
+         task.get('added_on') or 0, removed, origin, None if public is None else not public,
+         '*' if hidden and len(hidden) == len(videos) else encode(hidden)))
     check(result.rowcount == 1, 'Раздача относится к другой карточке')
 
 
@@ -120,6 +163,7 @@ def native(path, data, incoming, previous):
     now = time.time_ns() // 1000000
     check(not previous or previous['key'] == key, 'Раздача относится к другой карточке')
     videos = {f['id']:f for f in previous['videos']} if previous else {}
+    hidden = hidden_ids(previous)
     for entry in incoming:
         if previous and not previous['torrserverArchive']:
             f = match(previous['videos'], entry)
@@ -129,6 +173,7 @@ def native(path, data, incoming, previous):
             check(f['size'] == entry['size'] and same_path(f['name'], entry['name']),
                   'Файл не совпадает с сохранённой раздачей')
         if not imported:
+            hidden.discard(f['id'])
             f['lastUsed'] = now
             if 'season' in entry:
                 f.update(season=entry['season'], episode=entry['episode'])
@@ -136,8 +181,10 @@ def native(path, data, incoming, previous):
     manifest = encode([videos[i] for i in sorted(videos)])
     with closing(sqlite3.connect(path)) as db, db:
         if previous:
-            db.execute('UPDATE saved_sources SET manifest=?,version=version+1 WHERE torrent=? AND item=? AND manifest<>?',
-                       (manifest,h,key,manifest))
+            mask = '*' if imported and previous['hidden']=='*' else encode(sorted(hidden))
+            db.execute("""UPDATE saved_sources SET manifest=?,hidden=?,version=version+1
+                       WHERE torrent=? AND item=? AND (manifest<>? OR hidden<>?)""",
+                       (manifest,mask,h,key,manifest,mask))
         else:
             title = data['title'] if imported else incoming[0]['name'].split('/')[0][:240]
             stamp = data.get('addedOn', now//1000)
@@ -188,12 +235,12 @@ def remember(path, key, tasks, public):
         if videos:
             previous = find(path, task['hash'])
             check(not previous or previous['key'] == key, 'Раздача относится к другой карточке')
-            enrich(videos, previous)
-            records.append((task, videos))
+            hidden = enrich(videos, previous, {f['id'] for f in task['manifest'] if f['priority']})
+            records.append((task, videos, hidden))
     if records:
         with closing(sqlite3.connect(path)) as db, db:
-            for task, videos in records:
-                store_source(db, task, key, videos, public.get(task['hash']), now, 'vault')
+            for task, videos, hidden in records:
+                store_source(db, task, key, videos, public.get(task['hash']), now, 'vault', hidden)
 
 
 def mark_removed(path, missing):
@@ -225,7 +272,7 @@ def decode_manifest(raw):
 def sources(path, *, scope=None, torrent=None):
     if scope == '' or not path.is_file():
         return {}
-    query = 'SELECT torrent,item,name,reusable,added,removed,origin,version,privacy'
+    query = 'SELECT torrent,item,name,reusable,added,removed,origin,version,privacy,hidden'
     if scope is None or torrent is not None:
         query += ',manifest'
     query += ' FROM saved_sources'
@@ -239,9 +286,14 @@ def sources(path, *, scope=None, torrent=None):
     with closing(sqlite3.connect(path)) as db:
         rows = db.execute(query + ' ORDER BY removed DESC, rowid', params).fetchall()
     out = {}
-    for h, key, name, reusable, added, removed, origin, version, privacy, *payload in rows:
+    for h, key, name, reusable, added, removed, origin, version, privacy, hidden, *payload in rows:
         try:
             videos = decode_manifest(payload[0]) if payload else []
+            if hidden != '*':
+                hidden = json.loads(hidden)
+                if (not isinstance(hidden, list) or not all(type(i) is int for i in hidden)
+                        or (payload and hidden and not set(hidden) < {f['id'] for f in videos})):
+                    raise ValueError()
             if (not isinstance(key,str) or not re.fullmatch(r'ln-(movie|tv)-[0-9]{1,14}',key)
                     or not isinstance(h,str) or not re.fullmatch('[a-f0-9]{40}',h)
                     or any(type(n) is not int or n < 0 for n in (added, removed, version))
@@ -255,7 +307,7 @@ def sources(path, *, scope=None, torrent=None):
             continue
         out[h] = dict(hash=h, key=key, name=display_name(name), restorable=reusable==1 and privacy==0,
                       addedOn=added, archivedAt=removed, torrserverArchive=origin=='torrserver',
-                      sourceRev=version, unverified=privacy is None, videos=videos)
+                      sourceRev=version, unverified=privacy is None, videos=videos, hidden=hidden)
     return out
 
 
@@ -265,14 +317,15 @@ def find(path, h):
 
 def same_file(source, name, size, index):
     return source and type(index) is int and index >= 0 and type(size) is int and size > 0 and any(
-        (f['id'], f['name'], f['size']) == (index, name, size) for f in source['videos'])
+        (f['id'], f['name'], f['size']) == (index, name, size) for f in linked(source))
 
 
 def row(source, metadata, *, enabled, online, details=False):
     """Project a historical release separately from live storage accounting."""
     data = dict(source, archived=True, state='archived', size=0, left=0, progress=0,
                 speed=0, failure=None, pick=False, ready=0, **metadata)
-    videos = data.pop('videos')
+    videos = linked(source)
+    del data['hidden'], data['videos']
     data['restorable'] = source['restorable'] and enabled
     streamable = data['restorable'] and online
     if details:
