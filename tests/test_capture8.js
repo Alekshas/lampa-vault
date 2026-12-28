@@ -139,7 +139,12 @@ console.log('PASS selected torrent source before ViMu, web transitions, unnumber
     assert.equal(calls.length,2);
     assert.equal(render(),'');
     assert.equal(menu()[0].title,'Скачать на NAS');
+    list([{hash,key:'ln-movie-70',total:2,ready:2,moreVideos:true}]);
+    assert.equal(render(),' · Скачано 2');
+    assert.deepEqual(menu().map(x=>x.title),['Файлы','Докачать файлы','Оригинал']);
+    list([live]);
     active={component:'full',movie:tv};assert.equal(render(),'');
+    active={component:'torrents',movie:{...tv,media_type:'movie'}};assert.equal(render(),'');
     active={component:'torrents',movie:tv};
     list([{...live,failure:'binding'}]);assert.equal(render(),'');
     list([{...live,pick:true}]);assert.equal(render(),'');

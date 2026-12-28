@@ -53,9 +53,10 @@ function torrentMatch(key,hash){
 function torrentHint(t){
     if(!t)return '';
     if(!t.archived && t.ready>0){
+        // The abbreviated movie snapshot can omit the unselected file count.
+        if(t.moreVideos && !(t.extras && t.extras.length))return 'Скачано '+t.ready;
         var total=t.total+(t.extras||[]).length;
-        if(total>1)return 'Скачано '+t.ready+' из '+total;
-        return t.moreVideos?'Скачано '+t.ready:'Скачано';
+        return total>1?'Скачано '+t.ready+' из '+total:'Скачано';
     }
     // Saving a source on launch does not prove that the player reported a position.
     if(t.watch && t.watch.rev>0)return 'Вы смотрели';
@@ -73,8 +74,9 @@ function refreshTorrentHints(){
 }
 function torrentActions(e){
     if(!e.element || (e.type!=='render' && e.type!=='onlong'))return;
-    var active=L.Activity.active()||{}, m=active.movie, link=torrentLink(e.element);
+    var active=L.Activity && L.Activity.active && L.Activity.active() || {}, m=active.movie, link=torrentLink(e.element);
     var key=active.component==='torrents' && vaultKnown(m)?movieKey(m):'';
+    if(key && m.media_type && key!=='ln-'+m.media_type+'-'+m.id)key='';
     var hash=key && torrentHash(link.uri);
     if(e.type==='render'){
         if(!e.item || !e.item.find)return;
@@ -102,12 +104,12 @@ function torrentActions(e){
             {title:film?'Выбрать файлы':'Выбрать серии',subtitle:'Получить список и отметить нужные файлы',onSelect:function(){add(e.element,m,true,where);}});
     }else if(!problem(task) && (task.moreVideos || task.extras && task.extras.length)){
         e.menu.unshift({title:film?'Докачать файлы':'Докачать серии',subtitle:'Уже выбранные файлы сохранятся',onSelect:function(){
-            if(active!==L.Activity.active())return;
+            if(active!==L.Activity.active() || key!==movieKey(active.movie))return;
             back(where);details(hash,where,key,true);
         }});
     }
     if(task)e.menu.unshift({title:'Файлы',subtitle:torrentHint(task),onSelect:function(){
-        if(active!==L.Activity.active())return;
+        if(active!==L.Activity.active() || key!==movieKey(active.movie))return;
         back(where);openFiles(key,where,true);
     }});
 }
