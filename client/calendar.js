@@ -98,8 +98,10 @@ function storeShow(key,info){
     try{L.Storage.set('lv_calendar_'+key,{until:until,data:info},true);}catch(ignore){}
 }
 function seasonPlan(key,n){
-    var slot=calendars[key+':'+n], data=slot && slot.data;
-    var hint=calendarHints(key)[n];
+    var slot=calendars[key+':'+n];
+    return seasonSchedule(slot && slot.data,calendarHints(key)[n]);
+}
+function seasonSchedule(data,hint){
     if(!data && !hint)return;
     if(data && data.split)hint=null;
     hint=hint||{};
@@ -134,6 +136,11 @@ function pumpCalendar(){
                 else job.data=data;
                 calendarChanged(key);
             }
+        }
+        if(job.onLoaded){
+            var ready=job.onLoaded;
+            delete job.onLoaded;
+            ready();
         }
         pumpCalendar();
     }
@@ -343,6 +350,7 @@ function updateCalendars(){
             jq('.card').each(function(){if(movieKey(this.card_data)===k)feedMark(this);});
     });
     if(midnight && calendarView)calendarView.paint();
+    if(midnight && seasonCheckInstance)refreshSeasonInfo();
 }
 function withCalendar(groups,key){
     // Only offer empty seasons with a known episode count. Open on a local file.

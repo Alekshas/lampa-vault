@@ -124,7 +124,13 @@ function setup(){
     if(L.Menu && L.Menu.addButton) L.Menu.addButton(icon,vaultTitle,menu);
     else jq('.menu .menu__list').eq(0).append(jq('<li class="menu__item selector"><div class="menu__ico">'+icon+'</div><div class="menu__text">'+vaultTitle+'</div></li>').on('hover:enter',menu));
     if(!preview)L.Listener.follow('torrent',torrentActions);
+    if(!preview)L.Listener.follow('activity',function(e){
+        if(e.type==='init' && e.component==='episodes' && e.object && e.object.activity)
+            bindSeasonInfo(e.object.activity.component,e.object.card);
+        if(e.type==='start' && (e.component==='full' || e.component==='episodes'))refreshSeasonInfo();
+    });
     L.Listener.follow('full',function(e){
+        if(e.type==='build' && e.name==='episodes' && e.data)bindSeasonInfo(e.item,e.data.movie);
         if(e.type!=='complite' || !e.data || !e.data.movie) return;
         var key=movieKey(e.data.movie), root=e.body ? jq(e.body) : e.object && e.object.activity && typeof e.object.activity.render==='function' ? jq(e.object.activity.render()) : jq('body');
         var bar=root.find('.full-start-new__buttons,.full-start__buttons').first();
@@ -147,7 +153,10 @@ function setup(){
         refresh();
     });
     // Lampa dispatches a non-bubbling 'visible' event to cards in both rows and grids.
-    document.addEventListener('visible',function(e){feedMark(e.target);},true);
+    document.addEventListener('visible',function(e){
+        if(e.target.lvSeasonMark)paintSeasonInfo(e.target);
+        feedMark(e.target);
+    },true);
     if(!preview)document.addEventListener('hover:long',vaultHold,true);
     L.Listener.follow('state:changed',vaultStateChange);
     var sync=homeSync();

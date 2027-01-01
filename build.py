@@ -17,7 +17,7 @@ ROOT=Path(__file__).resolve().parent
 RUNTIME=('VERSION','container/start.py','container/gateway.py','container/nginx.conf','container/home-proxy.conf','server/backend.py','server/downloads.py','server/archives.py','server/history.py',
          'server/infuse.py','server/media_duration.py','server/zidoo.py','server/qbittorrent.py','server/settings.py','server/errors.py','container/profile-owner.js')
 PUBLIC=RUNTIME+('Dockerfile','.dockerignore','container/bundle.py','client/main.js','client/library.js',
-                'client/calendar.js','client/episodes.js','client/playback.js','client/files.js',
+                'client/calendar.js','client/season-marks.js','client/episodes.js','client/playback.js','client/files.js',
                 'client/downloads.js','client/sync.js','client/external.js','client/styles.css',
                 'client/vault.js','client/vault-menu.js','client/vault-grid.js',
                 'client/vault-menu.css','client/vault-grid.css','client/file-ui.css')

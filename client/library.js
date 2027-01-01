@@ -107,7 +107,7 @@ function call(route, data, ok, fail) {
         try { res=JSON.parse(x.responseText); }
         catch(e) { error('Нет ответа от '+pluginName+'. Проверьте контейнеры.'); return; }
         if(x.status!==200 || res.error) return error(res.error || 'Ошибка NAS');
-        if(reading && /^(add|choose|discard|cancel|resume|delete|progress|season|prefer|unlink)$/.test(route))reading.dirty=true;
+        if(reading && /^(add|choose|discard|cancel|resume|delete|progress|season|season-marks|prefer|unlink)$/.test(route))reading.dirty=true;
         ok(res);
     };
     x.onerror=x.ontimeout=function(){error('Нет соединения с '+pluginName);};
@@ -1025,7 +1025,7 @@ function refresh(done, fail) {
             if(fn)fn(res||error);
         });
     }
-    call('list',{},finish,function(msg){finish(null,msg);});
+    call('list',{seasonMarks:!preview},finish,function(msg){finish(null,msg);});
 }
 function updateLibrary(res){
     var previous=idle.ticks && indexed===cache && readyByCard, groups=byGroup;
@@ -1048,6 +1048,7 @@ function updateLibrary(res){
     });
     if(showPickerSpace)showPickerSpace(res);
     updateCalendars();
+    if(receiveSeasonMarks(res,true) && calendarView)calendarView.paint();
     vaultGridRefresh();
     refreshFeed(previous,groups);
     refreshTorrentHints();

@@ -137,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(history.home_sync(vault.DB, d))
         if path=='/_nas/zidoo' and isinstance(d,dict):
             return self.reply(vault.zidoo_open(d))
-        check(isinstance(d, dict) and path in ('/_nas/status','/_nas/nnm-check','/_nas/source','/_nas/parser','/_nas/list','/_nas/season','/_nas/prefer','/_nas/playback','/_nas/progress','/_nas/online','/_nas/files','/_nas/choose','/_nas/cancel','/_nas/resume','/_nas/add','/_nas/discard','/_nas/review','/_nas/unlink','/_nas/delete'))
+        check(isinstance(d, dict) and path in ('/_nas/status','/_nas/nnm-check','/_nas/source','/_nas/parser','/_nas/list','/_nas/season','/_nas/season-marks','/_nas/prefer','/_nas/playback','/_nas/progress','/_nas/online','/_nas/files','/_nas/choose','/_nas/cancel','/_nas/resume','/_nas/add','/_nas/discard','/_nas/review','/_nas/unlink','/_nas/delete'))
         # Do not block playback, history or qBittorrent while Lampac responds.
         if path=='/_nas/nnm-check':
             return self.reply(resolve_nnm(d,True))
@@ -147,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
         route = path[6:]
         if route=='progress':
             vault.sync_before_return(d)
-        if route in ('list','status','parser','playback'):
+        if route in ('list','status','parser','playback','season-marks'):
             result = vault.dispatch(route, d)
         else:
             with vault.LOCK:

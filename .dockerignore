@@ -20,6 +20,7 @@
 !client/main.js
 !client/library.js
 !client/calendar.js
+!client/season-marks.js
 !client/episodes.js
 !client/playback.js
 !client/files.js

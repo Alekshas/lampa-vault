@@ -71,7 +71,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
         if(rest && rest.wakeGrid===wake)rest.wakeGrid=null;
         if(!alive())return stop();
         if(!enabled())return schedule(1000);
-        var run=generation, updated=[], rows, i=0, instance, changes={}, previous=Object.create(null);
+        var run=generation, updated=[], rows, i=0, instance, catalog, changes={}, previous=Object.create(null);
         tasks.forEach(function(t){previous[t.hash]=t;});
         function valid(){
             if(stopped || run!==generation || document.hidden)return false;
@@ -123,6 +123,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
                 tasks[i]=merge(previous[row.hash],row,changes);
             });
             tasks.length=updated.length;
+            if(receiveSeasonMarks(catalog,false))changes.tiles=true;
             paint(!!(changes.structure || changes.tiles || changes.label),false,changes.structure,!!changes.tiles);
             if(rest && !stopped && canIdle() && tasks.length && tasks.every(function(t){
                 return t.archived || t.progress===1 && !changing(t) && t.files.length &&
@@ -133,9 +134,10 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
             }
             schedule(1000);
         }
-        request=call('list',{scope:key},function(res){
+        request=call('list',{scope:key,seasonMarks:!preview},function(res){
             if(!valid())return;
             instance=res.instance;
+            catalog=res;
             if(budget && budget(res) && tasks.some(function(t){return t.failure==='space' || t.failure==='full' || t.selectionStuck;}))changes.label=true;
             rows=res.items.concat(res.archives||[]).filter(function(r){return (r.key || 'hash-'+r.hash)===key;});
             next();
@@ -1185,6 +1187,8 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 foot.text(top?'← →  Выбрать вкладку    ·    ↓  Перейти к списку':page.items[index].hint||'Назад — вернуться');
                 return;
             }
+            if(top && seasonCheckInstance && canMarkSeason(g))
+                return footerAction('Открыть сезон',g.title,'Отметки сезона');
             var item=g.items[index], v=item.best;
             if(!top && item.air && item.air.aired && !item.fresh){
                 sourceInfo.find('b').text(item.label);
@@ -1266,13 +1270,88 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             bind(node,true,i,fn);
             return node;
         }
+        function canMarkSeason(group){
+            return !picker && !preview && /^ln-tv-[1-9]\d{0,13}$/.test(key) &&
+                group && group.number>0 && group.number<=999;
+        }
+        function seasonMenu(n){
+            if(!alive() || !top || page || !g || g.number!==n || busy || drawerOpen || ask || vaultPanel ||
+                !seasonCheckInstance || L.Controller.enabled().name!=='ln_seasons')return;
+            var state=seasonCheck(key,n), instance=seasonCheckInstance, options=[];
+            var slot=calendars[key+':'+n], hint=calendarHints(key)[n];
+            // A season premiere alone doesn't tell us how many episodes aired.
+            if(slot && !slot.until){
+                foot.text('Загружаю список серий…');
+                var viewRevision=revision;
+                slot.onLoaded=function(){if(revision===viewRevision)seasonMenu(n);};
+                return;
+            }
+            var known=slot && slot.data || hint && (hint.last || hint.count===1);
+            var released=known?releasedNumbers(seasonPlan(key,n)):[];
+            function restore(){
+                if(!alive() || L.Controller.enabled().name!=='ln_seasons')return;
+                repaint(true,offline,true);
+                focus();
+            }
+            function save(action){
+                if(!alive() || busy)return;
+                busy=true;
+                foot.text('Сохраняю отметки…');
+                call('season-marks',{key:key,season:n,instance:instance,rev:state.rev,
+                    action:action,episodes:action==='mark'?released:[]},function(res){
+                    busy=false;
+                    receiveSeasonMarks(res,false);
+                    restore();
+                },function(msg){
+                    busy=false;
+                    note(msg);
+                    restore();
+                    refresh();
+                });
+            }
+            if(released.some(function(number){return !episodeChecked(key,n,number);}))
+                options.push({icon:vaultIcons.check,title:'Отметить сезон просмотренным',
+                    subtitle:'Уже вышло · '+episodeCount(released.length),run:function(){save('mark');}});
+            if(state.episodes.length)
+                options.push({icon:vaultIcons.restart,title:'Снять отметки сезона',
+                    subtitle:'Отмечено вручную · '+episodeCount(state.episodes.length),run:function(){save('clear');}});
+            if(!options.length){
+                describe();
+                return note(known?'Нет серий с подтверждённым выходом':'Не удалось получить даты выхода серий');
+            }
+            drawerOpen=true;
+            dismissDrawer=vaultDrawer({title:g.title,subtitle:title,rows:options,
+                footer:'Таймкоды и статус сериала сохранятся.',cancel:restore,
+                closed:function(){drawerOpen=false;dismissDrawer=null;}});
+        }
+        function holdSeason(node,i){
+            if(!alive() || drawerOpen || ask || busy || vaultPanel || !canMarkSeason(groups[i]) ||
+                (page && page.mode==='more') || tabs.children()[i]!==node[0])return;
+            if(!top)rememberOrigin();
+            top=true;tab=i;
+            changeTab(i);
+            focus();
+            if(!seasonCheckInstance)return note('Для отметок сезона нужно обновить сервер Vault');
+            var n=g.number;
+            requestCalendar(key,n,true);
+            seasonMenu(n);
+        }
+        function paintSeasonTabs(){
+            if(!tv || picker || (page && page.mode==='more'))return;
+            var items=tabs.children();
+            groups.forEach(function(group,i){
+                if(canMarkSeason(group))items.eq(i).text(group.title+(seasonChecked(key,group.number)?' ✓':''));
+            });
+        }
         function buildTabs(){
             tabs.empty();
             if(picker)return;
             if(tv)groups.forEach(function(group,i){
-                action(group.title+(group.number<0?' · '+group.items.length:''),function(){season(i,false);});
+                var button=action(group.title+(group.number<0?' · '+group.items.length:''),function(){season(i,false);});
+                if(canMarkSeason(group))button.on('hover:long',function(){holdSeason(button,i);});
             });
             action('Раздачи',function(){releases(false);});
+            paintSeasonTabs();
         }
         function counts(){
             if(page)return;
@@ -1295,19 +1374,22 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             root.find('.ln-header span').toggleClass('ln-planned',hasActive).text(label);
         }
         function paintCell(cell,it){
+            var checked=episodeChecked(key,it.season,it.episode);
+            cell.toggleClass('ln-season-mark',checked);
             cell.toggleClass('ln-spoiler',!!(it.still && hideStill && hideStill(it.episode)));
             paintStill(cell,it.still);
             if(it.air){
                 var line=it.air.aired?'Найти серию':airLabel(it.air.date);
-                if(cell.data('lnStamp')==='air:'+line+it.fresh)return;
-                cell.data('lnStamp','air:'+line+it.fresh).toggleClass('ln-fresh',it.fresh)
+                var airStamp='air:'+line+it.fresh+checked;
+                if(cell.data('lnStamp')===airStamp)return;
+                cell.data('lnStamp',airStamp).toggleClass('ln-fresh',it.fresh && !checked)
                     .toggleClass('ln-future',!it.air.aired).toggleClass('ln-search',it.air.aired)
                     .removeClass('ln-watched ln-wait ln-error');
                 cell.find('b').text(it.label);
                 cell.find('.ln-quality').text('');
                 cell.find('u').text('');
                 cell.find('small').text(line);
-                cell.attr('aria-label',it.label+' · '+line);
+                cell.attr('aria-label',it.label+(checked?' · Просмотрено':'')+' · '+line);
                 cell.find('i').css('width','0%');
                 return;
             }
@@ -1316,7 +1398,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             var label=it.label+(it.variants.length>1?'  ×'+it.variants.length:''), line=status(v);
             var source=it.season<0?releaseName(v.t):'';
             var quality=it.season>=0?videoQuality(v.t,v.f):'';
-            var stamp=[label,line,fraction,!!v.f.url,problem(v.t),source,archive,stream,p.duration,quality].join('|');
+            var stamp=[label,line,fraction,!!v.f.url,problem(v.t),source,archive,stream,p.duration,quality,checked].join('|');
             if(cell.data('lnStamp')===stamp)return;
             if(source){
                 cell.attr('title',source+' · '+v.f.name);
@@ -1329,7 +1411,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 cell.find('u').html(archive?(stream?vaultIcons.play:vaultIcons.search):'');
             cell.find('b').text(label);
             cell.find('.ln-quality').text(quality);
-            cell.attr('aria-label',[label,quality,line].filter(Boolean).join(' · '));
+            cell.attr('aria-label',[label,quality,checked?'Просмотрено':'',line].filter(Boolean).join(' · '));
             if(source && (v.f.url || archive)){
                 var duration=p.duration?clock(p.duration):'';
                 line=finished(p)?'✓ '+(duration || 'Просмотрено'):p.time?clock(p.time)+(duration?' из '+duration:''):
@@ -1383,7 +1465,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
             if(newTabs && tv){
                 tab=oldTab<prev.length?locate(groups,'number',prev[oldTab].number):groups.length+oldTab-prev.length;
                 buildTabs();
-            }
+            }else paintSeasonTabs();
             if(moved>=0)tab=at;
             if(!page && !g)return releases();
             if(page){

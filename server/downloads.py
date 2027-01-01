@@ -1529,7 +1529,13 @@ def dispatch(route, d):
     if route == 'delete':
         return confirmed_delete(d)
     if route == 'list':
-        return list_catalog(d)
+        result = list_catalog(d)
+        if d.get('seasonMarks') is True and not PREVIEW:
+            result['seasonMarks'] = store.season_marks(DB, d.get('scope'))
+        return result
+    if route == 'season-marks':
+        check(d.get('instance') == INSTANCE, 'Сервис перезапущен. Обновите список серий.')
+        return dict(instance=INSTANCE, seasonMarks=[store.change_season_marks(DB, d)])
     if route == 'add':
         return add(d)
     h = d.get('hash')

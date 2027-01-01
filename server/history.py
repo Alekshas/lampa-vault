@@ -13,10 +13,11 @@ def migration_pending(db):
     if version > HISTORY_SCHEMA:
         raise RuntimeError('History requires a newer Lampa Vault')
     columns = {row[1] for row in db.execute('PRAGMA table_info(saved_sources)')}
-    # The independent preference table is safe to ignore on a rollback.
-    # Still request a fresh pre-migration snapshot, even on schema 3.
-    preferences = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preferred_sources'").fetchone()
-    return version < HISTORY_SCHEMA or not preferences or bool(columns and not {'origin','privacy','version'} <= columns)
+    # Older releases ignore these independent tables. Still take a fresh
+    # pre-migration snapshot before creating either of them on schema 3.
+    tables = db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+                        "AND name IN ('preferred_sources','season_marks')").fetchone()[0]
+    return version < HISTORY_SCHEMA or tables < 2 or bool(columns and not {'origin','privacy','version'} <= columns)
 
 
 def validate_history(db):
@@ -29,6 +30,8 @@ def validate_history(db):
     db.execute('SELECT id FROM imports LIMIT 0')
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='home_sync'").fetchone():
         db.execute('SELECT rev,item,changed,payload FROM home_sync LIMIT 0')
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='season_marks'").fetchone():
+        db.execute('SELECT rev,item,season,episodes FROM season_marks LIMIT 0')
 
 
 def init_history(path, sync_origin):
@@ -56,6 +59,10 @@ def init_history(path, sync_origin):
             item TEXT NOT NULL, season INTEGER NOT NULL, torrent TEXT NOT NULL, quality TEXT NOT NULL,
             PRIMARY KEY(item,season))""")
         db.execute('CREATE INDEX IF NOT EXISTS preferred_by_torrent ON preferred_sources(torrent)')
+        # Manual season checks are independent of playback and profile status.
+        db.execute("""CREATE TABLE IF NOT EXISTS season_marks(
+            rev INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL, season INTEGER NOT NULL,
+            episodes TEXT NOT NULL, UNIQUE(item,season))""")
         # Legacy positions have no date. Never invent one or touch the old rows.
         db.execute("""CREATE TABLE IF NOT EXISTS watch_dates(
             torrent TEXT NOT NULL, file INTEGER NOT NULL, watched INTEGER NOT NULL,
@@ -83,6 +90,38 @@ def init_history(path, sync_origin):
                 if media:
                     db.execute('UPDATE OR IGNORE home_sync SET item=? WHERE item=?', (item+':'+media,item))
         db.execute('PRAGMA user_version = %d' % HISTORY_SCHEMA)
+
+
+def season_marks(path, scope):
+    query = 'SELECT item,season,rev,episodes FROM season_marks'
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute(query) if scope is None else db.execute(query+' WHERE item=?', (scope,))
+        return [dict(key=k, season=n, rev=r, episodes=json.loads(values)) for k,n,r,values in rows]
+
+
+def change_season_marks(path, request):
+    check(set(request) == {'key','season','rev','action','episodes','instance'})
+    key, season, rev = request['key'], request['season'], request['rev']
+    action, episodes = request['action'], request['episodes']
+    check(isinstance(key, str) and re.fullmatch(r'ln-tv-[1-9][0-9]{0,13}', key))
+    check(type(season) is int and 1 <= season <= 999 and type(rev) is int and 0 <= rev < 2**53)
+    check(isinstance(episodes, list) and len(episodes) <= 1000)
+    check((action == 'mark' and episodes) or (action == 'clear' and not episodes))
+    check(all(type(n) is int and 1 <= n <= 1000 for n in episodes))
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT rev,episodes FROM season_marks WHERE item=? AND season=?',
+                         (key,season)).fetchone()
+        if rev != (row[0] if row else 0):
+            raise Conflict('Отметки сезона уже изменились. Откройте меню ещё раз.')
+        # A partial catalogue response must never clear a previous selection.
+        old = json.loads(row[1]) if row else []
+        values = sorted(set(old).union(episodes)) if action == 'mark' else []
+        if values != old:
+            # Retain an empty row after clearing to reject late writes.
+            rev = db.execute('INSERT OR REPLACE INTO season_marks(item,season,episodes) VALUES(?,?,?)',
+                             (key,season,json.dumps(values))).lastrowid
+    return dict(key=key, season=season, rev=rev, episodes=values)
 
 
 def remember_stream(path, fingerprint):

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from textwrap import indent
 
-PARTS = ('main', 'library', 'calendar', 'episodes', 'playback', 'files', 'downloads', 'sync', 'external',
+PARTS = ('main', 'library', 'calendar', 'season-marks', 'episodes', 'playback', 'files', 'downloads', 'sync', 'external',
          'vault', 'vault-menu', 'vault-grid')
 STYLE = "/*VAULT_CSS*/''"
 
