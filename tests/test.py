@@ -1167,6 +1167,50 @@ class Test(unittest.TestCase):
         return dict(hash=h,id=0,rev=rev,action='save',time=seconds,percent=1,duration=1370,
                     report=dict(source=source,session=session,episode=1))
 
+    def test_played_at_keeps_separate_player_and_zidoo_dates(self):
+        _,(_,second,_)=self.smb_fixture()
+        with patch('history.time.time_ns',return_value=1_000_000_000):
+            first=b.dispatch('progress',self.player_return(137))
+        with patch('history.time.time_ns',return_value=2_000_000_000):
+            self.watched(b.new_tracker(),second,274000)
+        with patch('history.time.time_ns',return_value=3_000_000_000):
+            done=b.dispatch('progress',dict(hash=h,id=3,rev=0,action='done',time=1370,duration=1370,percent=100))
+        b.init_history()
+        history=b.history(h)
+        self.assertEqual(history['0'],first)
+        self.assertEqual(history['2']['time'],274)
+        self.assertEqual(history['3'],done)
+        for point in history.values():
+            self.assertEqual(set(point),{'rev','time','duration','percent'})
+        for row in (b.dispatch('list',{})['items'][0],b.dispatch('files',dict(hash=h))):
+            self.assertEqual(row['history'],history)
+            self.assertEqual(row['playedAt'],{'0':1000,'2':2000})
+            self.assertEqual(row['lastWatched'],3000)
+        b.dispatch('progress',dict(hash=h,id=2,rev=history['2']['rev'],action='reset',time=0,duration=0,percent=0))
+        self.assertEqual(b.library_metadata([h])[h]['playedAt'],{'0':1000})
+
+    def test_played_at_excludes_import_and_manual_finish(self):
+        self.zidoo_files()
+        imported=b.dispatch('progress',dict(hash=h,id=0,rev=0,action='import',time=137,duration=1370,percent=10))
+        row=b.library_metadata([h])[h]
+        self.assertFalse(row.get('playedAt'))
+        self.assertNotIn('lastWatched',row)
+        with patch('history.time.time_ns',return_value=1_000_000_000):
+            played=b.dispatch('progress',self.player_return(274,imported['rev']))
+        self.assertEqual(b.library_metadata([h])[h]['playedAt'],{'0':1000})
+        with patch('history.time.time_ns',return_value=2_000_000_000):
+            done=b.dispatch('progress',dict(hash=h,id=0,rev=played['rev'],action='done',time=1370,duration=1370,percent=100))
+        row=b.dispatch('list',{})['items'][0]
+        self.assertEqual(row['playedAt'],{})
+        self.assertEqual(row['lastWatched'],2000)
+        reset=b.dispatch('progress',dict(hash=h,id=0,rev=done['rev'],action='reset',time=0,duration=0,percent=0))
+        row=b.library_metadata([h])[h]
+        self.assertFalse(row.get('playedAt'))
+        self.assertNotIn('lastWatched',row)
+        with patch('history.time.time_ns',return_value=3_000_000_000):
+            b.dispatch('progress',self.player_return(411,reset['rev']))
+        self.assertEqual(b.library_metadata([h])[h]['playedAt'],{'0':3000})
+
     def test_pause_after_other_viewer_and_progress_after_resume(self):
         http,(smb,_,_) = self.smb_fixture()
         for path in (http[0],smb):

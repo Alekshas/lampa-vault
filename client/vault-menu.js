@@ -2,7 +2,7 @@ function vaultLine(d){
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="'+d+'"/></svg>';
 }
 var vaultIcons={
-    disk:diskIcon, play:actionIcons.play, download:icon, search:actionIcons.search,
+    disk:diskIcon, play:actionIcons.play, download:icon, search:actionIcons.search, date:actionIcons.date,
     stream:vaultLine('M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14M9 6.7 17.3 12 9 17.3Z'),
     check:vaultLine('M4 12.5 9.5 18 20 6.5'),
     restart:vaultLine('M4 10V4M4 10H10M4 10a8.6 8.6 0 1 1 1.4 7'),
@@ -97,7 +97,8 @@ function vaultLong(node,d,context){
     var key=d.lnGroup||movieKey(d), tasks=fileMatches(key), local=matches(key);
     function current(){return vaultEntries().find(function(e){return e.key===key;})||{};}
     var entry=current();
-    var point=context.watching?entry.quick:continuation(tasks), rows=[], title=d.title||d.name||(tasks[0]||{}).name;
+    var point=entry.quick || (!context.watching && !entry.waiting && vaultContinuation(key,tasks,false));
+    var rows=[], title=d.title||d.name||(tasks[0]||{}).name;
     function restore(){
         if(!context.dead && document.body.contains(node)){
             L.Controller.collectionFocus(node,context.root());
@@ -115,12 +116,18 @@ function vaultLong(node,d,context){
         if(prev && !twin)card.id=prev.id;
         // A sync while the drawer was open may have already applied this action.
         var now=current();
-        if(!!now[kind]!==!!entry[kind])return restore();
+        if(!!now[kind]!==!!entry[kind] || kind==='watched' && (now.viewed!==entry.viewed || now.fresh!==entry.fresh) ||
+            kind==='later' && (now.book!==entry.book ||
+            now.wath!==entry.wath || now.scheduled!==entry.scheduled))return restore();
         if(kind==='liked')actions.toggle('like',card);
         else if(kind==='later'){
-            if(now.scheduled)actions.remove('scheduled',card);
-            if(!now.scheduled || now.wath)actions.toggle('wath',card);
-        }else if(kind==='watching' && now.thrown && now.autoWatching &&
+            if(!now.later)actions.toggle('wath',card);
+            else ['book','wath','scheduled'].forEach(function(type){
+                if(now[type])actions.remove(type,card);
+            });
+        }else if(kind==='waiting' && now.waiting && !now.autoWaiting){
+            actions.remove('continued',card);
+        }else if(kind==='watching' && now.thrown && now.autoWatching && !now.autoWaiting &&
                 (now.history || now.like || now.wath || now.book || fileMatches(key).length)){
             // Unhide without pinning a manual mark if another list or file keeps the card.
             actions.remove('thrown',card);
@@ -131,15 +138,26 @@ function vaultLong(node,d,context){
             // Lampa replaces the previous mark. Keep a scheduled title in the
             // separate watchlist when changing its viewing status.
             if(now.scheduled && !now.wath)actions.toggle('wath',card);
-            actions.toggle(kind==='watched'?'viewed':now.watching?'thrown':'look',card);
+            var mark=kind==='watched'?'viewed':now[kind]?'thrown':kind==='waiting'?'continued':'look';
+            // A newer release or watch may have superseded a manual mark.
+            // Reapplying it must give it a fresh date instead of toggling it off.
+            if(now[mark] && (mark==='continued' || mark==='look' ||
+                mark==='viewed' && (now.fresh || now.watching)))actions.remove(mark,card);
+            actions.toggle(mark,card);
         }
         vaultGridRefresh();
         restore();
     }
     function status(kind,label,icon){
         var checked=!!entry[kind];
+        if(kind==='later' && entry.autoLater && vaultCanWait(entry))return {
+            title:checked?'Снять закладку':'Сохранить закладку',icon:icon,checked:checked,
+            subtitle:'Уже в «На потом»',run:function(){change(kind);}};
         if(kind==='watched' && entry.autoWatched)return {title:label,icon:icon,checked:true,subtitle:'По истории',
             stay:true,run:function(){note('Фильм досмотрен. Этот статус определяется по истории просмотра.');}};
+        if(kind==='watched' && entry.viewed && entry.waiting && !entry.fresh)checked=true;
+        if(kind==='watched' && entry.fresh)return {title:label,icon:icon,subtitle:'Всё, что уже вышло',
+            run:function(){change(kind);}};
         if(checked)label=(kind==='liked' || kind==='watched'?'Снять «':'Убрать из «')+label+'»';
         return {title:label,icon:icon,checked:checked,run:function(){change(kind);}};
     }
@@ -152,7 +170,7 @@ function vaultLong(node,d,context){
         }});
     else if(point)rows.push({title:'Продолжить',icon:point.online?vaultIcons.stream:vaultIcons.play,subtitle:point.label,
         run:function(){
-            var resume=context.watching?{hash:point.hash,id:point.id,quick:true,current:context.selected}:point;
+            var resume=entry.quick===point?{hash:point.hash,id:point.id,quick:true,current:context.selected}:point;
             openSeasons(key,context.where,resume);
         }});
     if(tasks.length)rows.push({title:'Файлы',icon:diskIcon,
@@ -160,8 +178,9 @@ function vaultLong(node,d,context){
     if(!d.lnLocal && vaultKnown(d) && vaultLocal() && L.Favorite && L.Favorite.toggle){
         var first=rows.length;
         if(vaultCanWait(entry) || entry.later)rows.push(status('later','На потом',vaultIcons.later));
-        rows.push(status('watching','Смотрю',vaultIcons.play),status('watched','Просмотрено',vaultIcons.eye),
-            status('liked','Нравится',vaultIcons.heart));
+        rows.push(status('watching','Смотрю',vaultIcons.play));
+        if(key.indexOf('ln-tv-')===0)rows.push(status('waiting','Продолжение следует',vaultIcons.date));
+        rows.push(status('watched','Просмотрено',vaultIcons.eye),status('liked','Нравится',vaultIcons.heart));
         rows[first].divider=first>0;
     }
     if(context.native && !d.lnLocal)rows.push({title:'Ещё',icon:vaultIcons.more,divider:!!rows.length,run:function(){
@@ -175,19 +194,31 @@ function vaultLong(node,d,context){
     context.reviewing=true;
     context.dismiss=vaultDrawer({title:title,subtitle:d.lnLocal?'':[(key.indexOf('ln-tv-')===0?'Сериал':'Фильм'),vaultYear(d)||''].filter(Boolean).join(' · '),
         rows:rows,cancel:restore,closed:function(){context.reviewing=false;context.dismiss=null;}});
-    if(context.dismiss && typeof vaultHoldSeen==='function')vaultHoldSeen();
+    if(context.dismiss && !context.favoriteButton && typeof vaultHoldSeen==='function')vaultHoldSeen();
 }
 function vaultHold(e){
-    var node=e.target, card=node && node.card_data;
-    if(!node || node.lvPoster || node.lvNativeMenu || node.lnCardHold || !vaultKnown(card) ||
-        !node.classList || !node.classList.contains('card') || node.classList.contains('card--collection') ||
-        !L.Controller || !L.Favorite || !L.Favorite.toggle || !L.Utils || !L.Utils.trigger || !vaultLocal())return;
-    if(!cardData(card,movieKey(card)))return;
+    var node=e.target;
+    if(!node || node.lvPoster || node.lnCardHold || !node.classList ||
+        !node.classList.contains('card') || node.classList.contains('card--collection'))return;
+    vaultCardMenu(e,node,node.card_data);
+}
+function vaultFavoriteEnter(e){
+    var button=jq(e.target).closest('.button--book')[0];
+    if(!button || !this.contains(button))return;
+    var active=L.Activity && L.Activity.active && L.Activity.active(), card=active && (active.movie||active.card);
+    if(movieKey(card)!==this.getAttribute('data-ln'))return;
+    vaultCardMenu(e,button,card);
+}
+function vaultCardMenu(e,node,card){
+    if(node.lvNativeMenu || vaultPanel || !vaultKnown(card) || card.lnLocal || !L.Controller ||
+        !L.Favorite || !L.Favorite.toggle || !L.Utils || !L.Utils.trigger || !vaultLocal() ||
+        !cardData(card,movieKey(card)))return;
     e.stopImmediatePropagation();
-    var root=jq(node).closest('.activity,.search');
-    vaultLong(node,card,{where:L.Controller.enabled().name,film:true,root:function(){return root.length?root:jq(node).parent();},
+    var type=e.type, root=jq(node).closest('.activity,.search,.full-start-new,.full-start');
+    vaultLong(node,card,{where:L.Controller.enabled().name,favoriteButton:type==='hover:enter',
+        root:function(){return root.length?root:jq(node).parent();},
         native:function(){
             node.lvNativeMenu=true;
-            try{L.Utils.trigger(node,'hover:long');}finally{node.lvNativeMenu=false;}
+            try{L.Utils.trigger(node,type);}finally{node.lvNativeMenu=false;}
         }});
 }

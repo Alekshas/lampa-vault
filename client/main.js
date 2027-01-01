@@ -129,7 +129,12 @@ function setup(){
         var key=movieKey(e.data.movie), root=e.body ? jq(e.body) : e.object && e.object.activity && typeof e.object.activity.render==='function' ? jq(e.object.activity.render()) : jq('body');
         var bar=root.find('.full-start-new__buttons,.full-start__buttons').first();
         if(!bar.length || !key || bar.hasClass('ln-actions'))return;
-        if(fileMatches(key).length)remember(e.data.movie,key,e.data.episodes);
+        var tracked=false;
+        if(!preview && key.indexOf('ln-tv-')===0 && vaultLocal()){
+            var entry=vaultProfile(key).typed[key];
+            tracked=!!(entry && (entry.viewed || entry.continued));
+        }
+        if(tracked || fileMatches(key).length)remember(e.data.movie,key,e.data.episodes,tracked);
         var start=e.link && e.link.items && e.link.items[0];
         if(start)bar.data('lnStart',start);
         if(window.MutationObserver){
@@ -137,6 +142,7 @@ function setup(){
             observer.observe(bar[0],{childList:true});
         }
         bar.addClass('ln-actions').attr('data-ln',key);
+        if(!preview)bar[0].addEventListener('hover:enter',vaultFavoriteEnter,true);
         updateButton(bar);
         refresh();
     });

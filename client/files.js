@@ -32,6 +32,7 @@ function watchFiles(tasks,alive,paint,key,enabled,rest,budget){
         labels.concat(status).forEach(function(field){old[field]=fresh[field];});
         old.choice=fresh.choice;old.opened=fresh.opened;
         old.instance=fresh.instance;old.historyRev=fresh.historyRev;old.history=fresh.history;
+        old.playedAt=fresh.playedAt;old.lastWatched=fresh.lastWatched;
         old.sourceRev=fresh.sourceRev;
         old.preferredSeasons=fresh.preferredSeasons;
         old.files.forEach(function(file,i){
@@ -1071,7 +1072,7 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
         function assign(h,offset){
             var selectedTask=currentTask(h);
             if(!selectedTask)return releases();
-            var items=[], info=seasonHints[key], numbers=listedSeasons(info);
+            var items=[], info=calendarHints(key), numbers=listedSeasons(info);
             if(!numbers.length){
                 try{info=L.Storage.get(cardSlot(key),'{}').data.lnSeasons;}catch(e){}
                 numbers=listedSeasons(info);

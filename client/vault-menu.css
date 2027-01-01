@@ -32,4 +32,4 @@ body:not(.no--animation) .lv-drawer{animation:lv-drawer-in .2s ease}
 .lv-hint.lv-fresh{color:#99f5c5}
 .lv-hint .lv-dot{width:.42em;height:.42em;background:currentColor;border-radius:50%}
 .lv-hint .lv-heart{color:#ff9097}
-@media(max-aspect-ratio:1/1){.lv-options{padding:1.15em}.lv-drawer{width:100%}.lv-option{font-size:1.07em}.lv-drawer-title{font-size:1.35em}}
+@media(max-width:600px){.lv-options{padding:1.15em}.lv-drawer{width:100%}.lv-option{font-size:1.07em}.lv-drawer-title{font-size:1.35em}}

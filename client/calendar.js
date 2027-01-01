@@ -2,7 +2,7 @@
 // media files, qBittorrent selections, progress records or player URLs.
 var calendars=Object.create(null), seasonHints=Object.create(null), notices=Object.create(null);
 var calendarQueue=[], fetching=0, calendarView=null, calendarDay='';
-var premiereBatch=[], premiereUntil=0;
+var premiereBatch=[], premiereUntil=0, lastShow;
 function dateKey(stamp){
     var now=stamp?new Date(stamp):new Date();
     return now.getFullYear()+'-'+('0'+(now.getMonth()+1)).slice(-2)+'-'+('0'+now.getDate()).slice(-2);
@@ -26,6 +26,7 @@ function seasonInfo(m){
         if(!s || (s.season_number!==0 && !episodeNumber(s.season_number)) || s.season_number>999)return;
         if(s.season_number===0 && s.episode_count===0)return;
         info[s.season_number]={count:episodeNumber(s.episode_count)};
+        if(airDate(s.air_date))info[s.season_number].date=s.air_date;
     });
     if(total && total<=999 && !Object.keys(info).some(function(k){return +k>0;})){
         for(var n=1;n<=total;n++)info[n]={count:0};
@@ -86,18 +87,28 @@ function seasonData(data,n){
     if(count)return {dates:dates,stills:stills,count:count,split:split>1?split:0,
         complete:Object.keys(dates).length===count || (split<=1 && data.episode_count===count)};
 }
+function calendarHints(key){
+    var show=calendars[key+':show'], local=seasonHints[key];
+    if(local && local[1] && local[1].split && !(show && show.data && show.data[2]))return local;
+    return show && show.data || local || {};
+}
+function storeShow(key,info){
+    var slot=key+':show', until=Date.now()+6*3600000;
+    calendars[slot]={key:key,n:'show',slot:slot,data:info,until:until,backgroundUntil:until,premiere:true};
+    try{L.Storage.set('lv_calendar_'+key,{until:until,data:info},true);}catch(ignore){}
+}
 function seasonPlan(key,n){
     var slot=calendars[key+':'+n], data=slot && slot.data;
-    var hint=seasonHints[key] && seasonHints[key][n];
+    var hint=calendarHints(key)[n];
     if(!data && !hint)return;
     if(data && data.split)hint=null;
     hint=hint||{};
     var last=hint.last, next=hint.next, today=calendarDay || dateKey(), dates=data?data.dates:{};
-    var count=Math.max(data?data.count:0,episodeNumber(hint.count),last?last.number:0,next?next.number:0);
+    var count=Math.max(data?data.count:0,episodeNumber(hint.count),last?last.number:0,next?next.number:0,hint.date?1:0);
     if(!episodeNumber(count))return;
     var plan={count:count,entries:[],finalKnown:hint.count===count || !!(data && data.complete && data.count===count)};
     for(var i=1;i<=count;i++){
-        var date=next && i===next.number && next.date || last && i===last.number && last.date || dates[i] || '';
+        var date=next && i===next.number && next.date || last && i===last.number && last.date || dates[i] || i===1 && hint.date || '';
         var confirmed=last && i<=last.number;
         var aired=date ? date<today || (date===today && !!confirmed) : !!confirmed;
         plan.entries.push({number:i,date:date,aired:aired,still:data && data.stills[i]});
@@ -109,7 +120,7 @@ function pumpCalendar(){
     var job=calendarQueue.shift(), n=job.n, key=job.key, id=Number(key.slice(6));
     if(calendars[job.slot]!==job)return pumpCalendar();
     fetching++;
-    var done=false, fallback=false, timer=setTimeout(retry,11500);
+    var done=false, fallback=false, timer;
     function finish(data){
         if(done)return;
         done=true;clearTimeout(timer);fetching--;
@@ -118,7 +129,11 @@ function pumpCalendar(){
             // Missing future seasons are common. Explicit opens may retry
             // earlier than background discovery after a failed lookup.
             if(job.premiere)job.backgroundUntil=Date.now()+6*3600000;
-            if(data){job.data=data;calendarChanged(key);}
+            if(data){
+                if(n==='show')storeShow(key,data);
+                else job.data=data;
+                calendarChanged(key);
+            }
         }
         pumpCalendar();
     }
@@ -132,6 +147,8 @@ function pumpCalendar(){
             L.Api.list({url:route,source:'cub'},function(d){finish(seasonData(d,n));},function(){finish();});
         }catch(e){finish();}
     }
+    if(n==='show')return requestCard(key,function(card){finish(card && card.lnSeasons);},true);
+    timer=setTimeout(retry,11500);
     try{
         L.Api.seasons({id:id,source:source()},[n],function(result){
             if(done || fallback)return;
@@ -141,40 +158,108 @@ function pumpCalendar(){
     }catch(e){retry();}
 }
 function requestCalendar(key,n,priority,premiere){
-    if(!L || !L.Api || !L.Api.seasons || !/^ln-tv-\d+$/.test(key) || !episodeNumber(n))return;
+    if(!L || !L.Api || !/^ln-tv-\d+$/.test(key))return;
+    if(n==='show' ? !L.Api.list : !L.Api.seasons || !episodeNumber(n))return;
     var slot=key+':'+n, old=calendars[slot], now=Date.now();
+    if(!old && n==='show'){
+        // Keep only catalogue data, never a viewing status or a file position.
+        // On restart already refreshed shows do not take up the next batch.
+        var memo;
+        try{memo=L.Storage.get('lv_calendar_'+key,'{}');}catch(ignore){}
+        if(memo && memo.data && memo.until>0)
+            old=calendars[slot]={key:key,n:n,slot:slot,data:memo.data,until:memo.until,backgroundUntil:memo.until,premiere:true};
+    }
     if(old && !old.until){
         var index=priority?calendarQueue.indexOf(old):-1;
         if(index>0)calendarQueue.unshift(calendarQueue.splice(index,1)[0]);
         return;
     }
     if(old && (now<old.until || (premiere && !priority && now<old.backgroundUntil)))return;
-    // At most a pair of seasons per completed show. Later batches can
-    // check other titles while earlier results are still cached.
+    // Show summaries and season details share the same per-title budget.
     if(premiere && !priority){
         if(now>=premiereUntil){premiereBatch=[];premiereUntil=now+3600000;}
         if(premiereBatch.indexOf(key)<0){
             if(premiereBatch.length>=12)return;
             premiereBatch.push(key);
         }
+        if(n==='show'){
+            lastShow=key;
+            try{L.Storage.set('lv_calendar_cursor',key,true);}catch(ignore){}
+        }
     }
     var job=calendars[slot]={key:key,n:n,slot:slot,data:old && old.data,premiere:!!premiere};
     if(priority)calendarQueue.unshift(job);else calendarQueue.push(job);
     pumpCalendar();
 }
+// Continue where the last background batch stopped, even after restarting
+// Lampa. Otherwise the first 72 titles could exhaust every six-hour cycle.
+function calendarOrder(keys){
+    if(lastShow===undefined){
+        lastShow='';
+        try{lastShow=L.Storage.get('lv_calendar_cursor','');}catch(ignore){}
+    }
+    var start=keys.indexOf(lastShow)+1;
+    return start?keys.slice(start).concat(keys.slice(0,start)):keys;
+}
+// Timeline-only titles share the bounded background queue with season premieres.
+function continuationPlan(key,n,number){
+    if(!calendars[key+':'+n]){
+        var plan=seasonPlan(key,n), episode=plan && plan.entries[number-1];
+        if(plan && (episode ? episode.aired || episode.date : plan.finalKnown))return plan;
+    }
+    var active=L && L.Activity && L.Activity.active && L.Activity.active();
+    requestCalendar(key,n,!!(active && movieKey(active.movie || active.card)===key),true);
+    return seasonPlan(key,n);
+}
+function pendingEpisode(season,episode){
+    return {action:'date',season:season,number:episode.number,date:episode.date};
+}
+// A series mark covers everything that had aired on that local calendar day.
+// The show's "last" can be many episodes ahead. Look up the season spanning
+// the mark before offering a later episode from the same batch.
+function episodeAfterMark(key,at){
+    var active=L.Activity && L.Activity.active && L.Activity.active();
+    var priority=!!(active && movieKey(active.movie || active.card)===key);
+    requestCalendar(key,'show',priority,true);
+    var info=calendarHints(key), cutoff=dateKey(at), last=0, start=0, next=0;
+    var seasons=Object.keys(info).map(Number).filter(episodeNumber).sort(function(a,b){return a-b;});
+    seasons.forEach(function(n){
+        var hint=info[n];
+        if(hint.last)last=n;
+        if(hint.date && hint.date<=cutoff || hint.last && hint.last.date && hint.last.date<=cutoff)start=n;
+        if(!next && (hint.date>cutoff || hint.last && hint.last.date>cutoff || hint.next))next=n;
+    });
+    if(!seasons.length)return;
+    var first=start || next || last || seasons[seasons.length-1];
+    for(var i=seasons.indexOf(first);i<seasons.length;i++){
+        var n=seasons[i], h=info[n];
+        if(n!==first && n!==next && n!==last+1)continue;
+        // A declared later season without an air date is an announcement only.
+        var announced=last && n===last+1 && !h.date && !h.last;
+        var past=h.last && h.last.date && h.last.date<=cutoff;
+        var remainder=past && !h.next && h.count>h.last.number;
+        if(past && !h.next && !remainder)continue;
+        var spanning=!past && !(h.date>cutoff) && !announced && (n===first || n===next);
+        if(remainder || spanning)requestCalendar(key,n,priority,true);
+        var plan=seasonPlan(key,n);
+        if(plan)for(var j=past?h.last.number:0;j<plan.entries.length;j++){
+            var ep=plan.entries[j];
+            if(ep.date<=cutoff)continue;
+            // A sparse summary only proves that something came out. Until
+            // the preceding episode is dated, don't skip straight to "last".
+            return {season:n,number:ep.number,date:ep.date,aired:ep.aired,
+                uncertain:ep.aired && j>0 && !plan.entries[j-1].date};
+        }
+        if(h.next && !h.next.date)return {season:n,number:h.next.number,date:''};
+        if(remainder)return {season:n,number:h.last.number+1,date:''};
+        // A dated premiere already covered by the mark is not an undated announcement.
+        if(announced && !h.next && !(plan && plan.entries[0].date))return {season:n,number:1,date:''};
+    }
+}
 function nextSeasonPoint(rows,season,number,key){
     key=key || (rows[0] && rows[0].key);
     if(preview || !/^ln-tv-\d+$/.test(key) || !episodeNumber(season) || season>=999 || !episodeNumber(number))return;
-    var next=season+1, active=L && L.Activity && L.Activity.active && L.Activity.active();
-    var priority=!!(active && movieKey(active.movie || active.card)===key);
-    function planFor(n,known){
-        if(!calendars[key+':'+n]){
-            var hint=seasonPlan(key,n);
-            if(hint && known(hint))return hint;
-        }
-        requestCalendar(key,n,priority,true);
-        return seasonPlan(key,n);
-    }
+    var next=season+1, later=Object.create(null);
     // Some releases use absolute numbers, have no season, or contain
     // uncatalogued files. A boundary must not silently skip over them.
     if(rows.some(function(t){
@@ -182,20 +267,31 @@ function nextSeasonPoint(rows,season,number,key){
         return watchTracks(t).some(function(f){
             var slot=episodeSlot(t,f);
             if(slot.season<0 || (slot.season===season && slot.episode>number))return true;
-            if(slot.season>season && started(saved(t,f)))return true;
+            if(slot.season>season){
+                // Match seriesPoint: a newer reset supersedes an older
+                // position on a different copy of the same episode.
+                var id=slot.season+':'+slot.episode, p=saved(t,f);
+                if(!later[id] || p.rev>later[id].rev)later[id]=p;
+            }
             return slot.season===season && slot.episode===number && started(saved(t,f)) && identify(t,f).season===undefined;
         });
     }))return;
-    var current=planFor(season,function(plan){return plan.finalKnown;});
+    if(Object.keys(later).some(function(id){return started(later[id]);}))return;
+    var current=continuationPlan(key,season,number+1);
     if(!current || !current.finalKnown || current.count!==number || current.entries[number-1].date>dateKey())return;
-    var following=planFor(next,function(plan){return plan.entries[0].aired || plan.entries[0].date;});
-    if(!following || !following.entries[0].aired)return;
+    var following=continuationPlan(key,next,1);
+    if(!following)return;
+    var first=following.entries[0];
+    if(!first.aired){
+        if(first.date || following.finalKnown)return pendingEpisode(next,first);
+        return;
+    }
     var point=rows.length?findSeasonTarget(rows,next,1):{action:'search'};
     if(!point || point.action==='date')return;
     point.season=next;
     point.number=1;
     point.premiere=true;
-    point.airDate=following.entries[0].date;
+    point.airDate=first.date;
     return point;
 }
 function noticeFor(key){
@@ -211,8 +307,7 @@ function noticeFor(key){
 }
 function calendarChanged(key){
     if(!fileMatches(key).length){
-        // A completed online episode can return to Watching even when no
-        // torrent has ever been saved for the title.
+        // A series mark or Timeline can exist without any saved torrent.
         jq('.ln-actions').each(function(){if(jq(this).attr('data-ln')===key)updateButton(this);});
         if(typeof vaultGridRefresh==='function')vaultGridRefresh();
         if(calendarView && calendarView.key===key)calendarView.paint();
@@ -235,6 +330,7 @@ function updateCalendars(){
     Object.keys(calendars).forEach(function(slot){
         var job=calendars[slot];
         if(calendarView && calendarView.key===job.key)return;
+        if(job.n==='show')return;
         if(job.premiere?job.backgroundUntil && Date.now()>=job.backgroundUntil:!fileMatches(job.key).length)delete calendars[slot];
     });
     Object.keys(seasonHints).forEach(function(k){if(!fileMatches(k).length)delete seasonHints[k];});
@@ -251,8 +347,9 @@ function updateCalendars(){
 function withCalendar(groups,key){
     // Only offer empty seasons with a known episode count. Open on a local file.
     if(groups.some(function(g){return g.number>0;})){
-        listedSeasons(seasonHints[key]).forEach(function(n){
-            if(!n || !episodeNumber(seasonHints[key][n].count) || groups.some(function(g){return g.number===n;}))return;
+        var hints=calendarHints(key);
+        listedSeasons(hints).forEach(function(n){
+            if(!n || !episodeNumber(hints[n].count) || groups.some(function(g){return g.number===n;}))return;
             groups.push({number:n,title:'Сезон '+n,items:[],byId:{},ready:0,remote:true});
         });
         groups.sort(function(a,b){return (a.number>0?a.number:1000-a.number)-(b.number>0?b.number:1000-b.number);});

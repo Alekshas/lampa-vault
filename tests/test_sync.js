@@ -80,7 +80,10 @@ function device(source,mem=empty(),opts={}){
     }
     const document={hidden:false,addEventListener(k,f){(dom[k]??=[]).push(f)},
         createElement(){return {lastElementChild:{},getAttribute(k){return this[k]},setAttribute(k,v){this[k]=v}}}};
-    vm.runInNewContext(instrument(source,'expose({feedCount,episodeCount,updateLibrary,vaultEntries,vaultOnlineStart,vaultOnlinePoint,vaultTwinActions});'),{
+    vm.runInNewContext(instrument(source,`
+        expose({feedCount,episodeCount,updateLibrary,vaultEntries,vaultInLater,vaultOnlineStart,vaultOnlinePoint,vaultTwinActions,
+            calendar(key,show,day){calendarDay=day || dateKey();storeShow(key,seasonInfo(show));}});
+    `),{
         window:{Lampa:L,appready:true,jQuery:()=>({each(){}})},location:new URL(client),document,
         Date:class extends Date {static now(){return Date.now()+(d.elapsed||0)}},
         setInterval(fn){tick=fn},setTimeout(fn){timers.push(fn);return 1},XMLHttpRequest:Wire,expose(x){api=x}
@@ -257,6 +260,132 @@ async function main(){
     await externalRestart(source);
     await longHistory(source);
     await sameId(source);
+    await waitingSync(source);
+    await viewedSync(source);
+}
+
+async function viewedSync(source){
+    const show={id:813,name:'North',media_type:'tv',source:'tmdb'}, key='ln-tv-813';
+    const a=device(source), b=device(source);
+    await Promise.all([a.drain(),b.drain()]);
+    // Send an old mark through the real profile endpoint, before any file,
+    // history or episode is known. The catalogue is local to each device.
+    a.elapsed=Date.UTC(2001,3,1,12)-Date.now();
+    a.change('viewed',show.id,false,show);
+    a.elapsed=0;
+    a.api.vaultTwinActions.toggle('book',card(show.id));
+    await a.drain();await b.poll();
+    function check(d,status){
+        const rows=d.api.vaultEntries(), tv=rows.find(e=>e.key===key);
+        const film=rows.find(e=>e.key==='ln-movie-813');
+        assert.ok(d.api.vaultInLater(film) && !film.progress);
+        assert.ok(tv.viewed && !tv.continued && !tv.look);
+        assert.equal(tv.rows.length+tv.archives.length,0);
+        assert.deepEqual(['watched','waiting','watching'].filter(field=>tv[field]),[status]);
+        return tv;
+    }
+    const finale={season_number:2,episode_number:10,air_date:'2001-03-30'};
+    const premiere={season_number:3,episode_number:1,air_date:'2001-04-04'};
+    const released={last_episode_to_air:premiere};
+    for(const d of [a,b]){
+        assert.equal(check(d,'watched').progress,undefined);
+        d.api.calendar(key,{last_episode_to_air:finale,next_episode_to_air:premiere},premiere.air_date);
+        const pending=check(d,'waiting');
+        assert.equal(pending.airDate,premiere.air_date);
+        assert.equal(pending.quick,undefined);
+        d.api.calendar(key,released,premiere.air_date);
+        const fresh=check(d,'waiting');
+        assert.ok(fresh.fresh);
+        assert.deepEqual([fresh.quick.action,fresh.quick.season,fresh.quick.number],['search',3,1]);
+        assert.deepEqual(d.mem[slot].out,{},'catalogue changes must not rewrite a shared mark');
+    }
+    // Reload from an existing cursor. The server must supply the original
+    // date even though the initial response contains no new mark event.
+    const resumed=device(source,structuredClone(b.mem));
+    await resumed.drain();
+    resumed.api.calendar(key,released);
+    assert.ok(check(resumed,'waiting').fresh);
+    async function watch(season,episode){
+        const road={card:'tv_813',season,episode,time:90,duration:600,percent:15};
+        resumed.events['state:changed']({target:'timeline',reason:'update',
+            data:{hash:hash(''+season+episode+show.name),road}});
+        await resumed.drain();await a.poll();
+    }
+    await watch(2,9);
+    for(const d of [a,resumed])assert.ok(check(d,'waiting').fresh);
+    await watch(3,1);
+    for(const d of [a,resumed])assert.equal(check(d,'watching').caption,'С3 · Серия 1 · 01:30');
+    await later();
+    a.change('viewed',show.id,true,show);
+    a.change('viewed',show.id,false,show);
+    await a.drain();await resumed.poll();
+    for(const d of [a,resumed])assert.equal(check(d,'watched').progress.time,90);
+    console.log('PASS synced show mark, premiere without files, replay, Timeline, mark renewal and same-ID film');
+}
+
+async function waitingSync(source){
+    // A card from the CUB catalogue is still a local bookmark with CUB sync off.
+    const show={id:812,name:'Weekend',original_name:'Weekend',media_type:'tv',source:'cub'};
+    const a=device(source), b=device(source,empty(),{movie:show});
+    await Promise.all([a.drain(),b.drain()]);
+    a.change('book',show.id,false,show);
+    a.api.vaultTwinActions.toggle('book',card(show.id));
+    await a.drain();await b.poll();
+    function check(d,expected){
+        const rows=d.api.vaultEntries(), tv=rows.find(e=>e.key==='ln-tv-812');
+        const film=rows.find(e=>e.key==='ln-movie-812');
+        assert.ok(d.api.vaultInLater(film));
+        assert.equal(film.progress,undefined);
+        assert.ok(d.mem.favorite.book.includes(show.id));
+        assert.equal(tv.book,true);
+        const tabs={later:d.api.vaultInLater(tv),waiting:tv.waiting,watching:tv.watching,watched:tv.watched};
+        assert.deepEqual(Object.keys(tabs).filter(key=>tabs[key]),[expected]);
+        return tv;
+    }
+    check(b,'later');
+    a.change('continued',show.id,false,show);
+    await a.drain();await b.poll();
+    for(const d of [a,b])check(d,'waiting');
+    const cloud=device(source,structuredClone(a.mem),{cloud:true});
+    cloud.change('book',show.id,true,show);
+    await cloud.poll();
+    assert.equal(cloud.calls,0);
+    assert.equal(cloud.api.vaultEntries().length,0);
+
+    // A launch or a history record alone does not end the wait.
+    const id=hash('21'+show.original_name);
+    b.events.external({season:2,episode:1,torrent_hash:'b'.repeat(40),timeline:{hash:id}});
+    b.change('history',show.id,false,show);
+    await b.drain();await a.poll();
+    assert.equal(check(a,'waiting').progress,undefined);
+    await later();
+    b.elapsed=35000;
+    b.events['state:changed']({target:'timeline',reason:'update',
+        data:{hash:id,road:{time:120,duration:600,percent:20}}});
+    await b.drain();await a.poll();
+    const reload=device(source,structuredClone(a.mem));
+    await reload.drain();
+    for(const d of [a,b,reload]){
+        const tv=check(d,'watching');
+        assert.equal(tv.caption,'С2 · Серия 1 · 02:00');
+        assert.equal(tv.continued,true,'a derived transition must not overwrite the shared mark');
+    }
+    await later();
+    a.change('viewed',show.id,false,show);
+    await a.drain();await b.poll();
+    for(const d of [a,b]){
+        const tv=check(d,'watched');
+        assert.ok(!tv.continued);
+        assert.equal(tv.progress.time,120);
+    }
+    // An explicit later wait takes priority over that same stored position, even on restart.
+    await later();
+    a.change('continued',show.id,false,show);
+    await a.drain();await b.poll();
+    const restarted=device(source,structuredClone(b.mem));
+    await restarted.drain();
+    for(const d of [a,b,restarted])assert.equal(check(d,'waiting').progress.time,120);
+    console.log('PASS local bookmarks, waiting for a series, synced Timeline, separate film and CUB profile');
 }
 
 async function sameId(source){

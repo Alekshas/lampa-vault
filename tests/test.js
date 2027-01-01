@@ -1529,6 +1529,115 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     console.log('Feed and Downloads: release count, gap, duplicate, hints, future, malformed dates, ambiguity, in-flight and removal OK');
 }
 
+// Drive the real calendar queue through the local Viewed list. No files,
+// Timeline points, preloaded season hints or network access are required.
+{
+    const hour=3600000, marked=new Date(2026,0,10,12).getTime();
+    let now=marked+10*24*hour;
+    class Clock extends Date{
+        constructor(...args){super(...(args.length?args:[now]));}
+        static now(){return now;}
+    }
+    const card=id=>({id,name:'Show '+id,media_type:'tv'});
+    const episode=(number,date)=>({season_number:1,episode_number:number,air_date:date});
+    const past=id=>({...card(id),last_episode_to_air:episode(1,'2026-01-03')});
+    function open(count,store={}){
+        let api, active;
+        const ids=Array.from({length:count},(_,i)=>i+1), pending=[];
+        const mock={Favorite:{full:()=>({card:ids.map(card),viewed:ids})},Activity:{active:()=>active},
+            Storage:{field:k=>k==='source'?'tmdb':'ru',get:k=>store[k],set:(k,v)=>store[k]=JSON.parse(JSON.stringify(v))},
+            TMDB:{key:()=>''},Api:{
+                list({url,source},ok,fail){pending.push({url,source,id:Number(/tv\/(\d+)/.exec(url)[1]),ok,fail});},
+                seasons(movie,ns,ok){pending.push({id:movie.id,seasons:Array.from(ns),ok});}
+            }};
+        vm.runInNewContext(instrument(f,`
+            L=window.Lampa;jq=window.jQuery;
+            expose({vaultEntries,vaultSetDates,cardActions,remember,updateCalendars});
+        `,true),{window:{Lampa:mock,jQuery:jq},location:{},Date:Clock,setTimeout:fn=>fn,clearTimeout(){},expose:x=>api=x});
+        api.vaultSetDates(Object.fromEntries(ids.map(id=>['mark:'+id+':tv',marked])));
+        return {pending,entries:api.vaultEntries,refresh:api.updateCalendars,remember:api.remember,
+            focus(id){active={movie:card(id)};return api.cardActions('ln-tv-'+id,[]);}};
+    }
+    const store={};
+    let app=open(1,store);
+    app.entries();app.entries();
+    assert.equal(app.pending.length,1);
+    const primary=app.pending.shift();
+    assert.equal(primary.url,'tv/1');
+    primary.ok(past(2)); // A different title is not a successful lookup.
+    const fallback=app.pending.shift();
+    assert.equal(fallback.source,'cub');assert.match(fallback.url,/^3\/tv\/1\?/);
+    fallback.ok({...past(1),next_episode_to_air:episode(2,'2026-02-01')});
+    primary.ok(past(1)); // A late reply cannot overwrite the fallback.
+    assert.equal(app.entries()[0].airDate,'2026-02-01');
+    now+=5*hour;
+    app=open(1,store);
+    assert.equal(app.entries()[0].airDate,'2026-02-01');
+    assert.equal(app.pending.length,0);
+    now+=hour;
+    app.refresh();
+    assert.equal(app.entries()[0].airDate,'2026-02-01'); // Keep cached data during revalidation.
+    app.pending.shift().ok({...card(1),last_episode_to_air:episode(4,'2026-01-18')});
+    const sparse=app.entries()[0];
+    assert.ok(sparse.fresh);assert.equal(sparse.quick,undefined);
+    app.entries();
+    assert.equal(app.pending.length,1);
+    const details=app.pending.shift();
+    assert.deepEqual(details.seasons,[1]);
+    details.ok({1:{season_number:1,episodes:['03','11','14','18'].map((day,i)=>episode(i+1,'2026-01-'+day))}});
+    const first=app.entries()[0].quick;
+    assert.equal(first.action,'search');assert.equal(first.number,2);
+    assert.equal(app.pending.length,0);
+
+    // Both providers fail. Background calls back off, but opening the card
+    // can retry sooner. Fresh full-card metadata beats this in-flight result.
+    app=open(1);app.entries();
+    app.pending.shift().fail();app.pending.shift().fail();
+    assert.ok(app.entries()[0].watched);
+    assert.equal(app.pending.length,0);
+    now+=hour;
+    app.entries();assert.equal(app.pending.length,0);
+    app.focus(1);
+    assert.equal(app.pending.length,1);
+    const old=app.pending.shift();
+    app.remember({...past(1),next_episode_to_air:episode(2,'2026-02-05')},'ln-tv-1',null,true);
+    old.ok(past(1));
+    assert.equal(app.entries()[0].airDate,'2026-02-05');
+    app=open(14);app.entries();
+    assert.deepEqual(app.pending.map(r=>r.id),[1,2]);
+    app.focus(14);app.focus(14); // Explicit opens bypass a full background batch.
+    assert.equal(app.pending.length,2);
+    app.pending.shift().ok(past(1));
+    assert.deepEqual(app.pending.map(r=>r.id),[2,14]);
+    const seen=[];
+    function drain(){
+        while(app.pending.length){
+            assert.ok(app.pending.length<=2);
+            const job=app.pending.shift();
+            seen.push(job.id);
+            job.ok(past(job.id));
+        }
+    }
+    drain();
+    assert.deepEqual(seen,[2,14,3,4,5,6,7,8,9,10,11,12]);
+
+    // At hour six the first twelve have expired. Restarting Lampa must
+    // still give the seventh batch its turn instead of starting over.
+    const saved={};
+    seen.length=0;
+    app=open(84,saved);
+    for(let batch=0;batch<7;batch++){
+        if(batch===6)app=open(84,saved);
+        else if(batch)app.refresh();
+        app.entries();app.entries();drain();
+        assert.equal(seen.length,12*(batch+1));
+        app.entries();assert.equal(app.pending.length,0);
+        now+=hour;
+    }
+    assert.deepEqual(seen,Array.from({length:84},(_,i)=>i+1));
+    console.log('Viewed calendar: provider fallback, cache, season details, priority and seven batches across restart OK');
+}
+
 // URL handling must not add anything to qBittorrent on parser errors.
 {
   let event, trace=[], wire, error, badge='',notice;

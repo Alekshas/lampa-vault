@@ -1,9 +1,9 @@
 // The catalogue owns its filter state. A nested card or an old network callback
 // must never redraw a different activity or steal the controller from a dialog.
 var vaultGridOwner=null;
-var vaultTabs=['Смотрю','Скачанные','На потом','Просмотрено','Все'];
-var vaultWatching=0, vaultDownloads=1, vaultLater=2, vaultWatched=3, vaultAll=4;
-var vaultDefaultOrders=[0,7,1,2,0];
+var vaultTabs=['Смотрю','Скачанные','На потом','Продолжение следует','Просмотрено','Все'];
+var vaultWatching=0, vaultDownloads=1, vaultLater=2, vaultWaiting=3, vaultWatched=4, vaultAll=5;
+var vaultDefaultOrders=[0,7,1,0,2,0];
 var vaultTypes=['Все','Фильмы','Сериалы'];
 var vaultOrders=['По активности','Недавно добавленные','Недавно смотрел','Давно смотрел',
     'По названию','По году выхода','По рейтингу TMDB','По размеру'];
@@ -61,10 +61,17 @@ function vaultList(entries,tab,type,order,liked){
         if(liked && !e.liked)return false;
         if(tab===vaultWatching)return e.watching;
         if(tab===vaultDownloads)return e.rows.length;
-        if(tab===vaultLater)return e.later && vaultCanWait(e);
+        if(tab===vaultLater)return vaultInLater(e);
+        if(tab===vaultWaiting)return e.waiting;
         if(tab===vaultWatched)return e.watched;
         return tab===vaultAll;
     }).sort(function(a,b){
+        if(tab===vaultWaiting && !order){
+            // Releases first, nearest announcements next, undated waits last.
+            if(!!a.fresh!==!!b.fresh)return a.fresh?-1:1;
+            if(!!a.airDate!==!!b.airDate)return a.airDate?-1:1;
+            if(a.airDate && a.airDate!==b.airDate)return (a.airDate<b.airDate?-1:1)*(a.fresh?-1:1);
+        }
         return (order!==4 && ((rank(b)||0)-(rank(a)||0))) ||
             title(a).localeCompare(title(b),'ru',{numeric:true,sensitivity:'base'}) ||
             a.key.localeCompare(b.key);
@@ -81,7 +88,7 @@ function vaultLabel(e,tab,poster){
     var rows=e.rows, news=notices[e.key], status=shortStatus(rows);
     var mark='', text='', tone='', pctDone, position;
     var year=vaultYear(e.card||poster||{})||'';
-    if(tab===vaultWatching || tab===vaultAll)
+    if(tab===vaultWatching || tab===vaultAll || tab===vaultWaiting)
         mark=e.quick && (e.quick.action==='search' || e.quick.action==='download')?e.quick.action:e.stream?'stream':'';
     if(tab===vaultDownloads){
         if(status.indexOf('Загрузка')===0)pctDone=activePercent(rows);
@@ -95,6 +102,10 @@ function vaultLabel(e,tab,poster){
         text=year;
     }else if(tab===vaultWatched){
         text=vaultDate(e.lastWatched);
+    }else if(e.waiting){
+        if(e.fresh)tone='fresh';
+        else mark='date';
+        text=e.caption;
     }else if(e.watching && e.caption){
         text=tab===vaultWatching && e.caption==='Смотрю'?'':e.caption;
         if(e.quick && e.quick.premiere)position={text:text,percent:0};
@@ -102,7 +113,7 @@ function vaultLabel(e,tab,poster){
         else if(!e.quick && e.progress && e.caption!=='Смотрю')position={text:text,percent:e.progress.percent};
     }else if(news){
         text=news.label;tone='fresh';
-    }else if(e.later && vaultCanWait(e)){
+    }else if(vaultInLater(e)){
         text='На потом';tone='later';
     }else if(e.watched || e.liked){
         text=vaultDate(e.lastWatched)||(e.liked?'Нравится':'Просмотрено');
@@ -217,7 +228,7 @@ function vaultCatalog(object){
         var common=tab===vaultDownloads?[0,4,1,7]:[0,4,1], more=[2,3,5,6], selected=more.indexOf(order);
         function sorting(ids,heading){
             return ids.map(function(id,i){
-                return {title:vaultOrders[id],heading:i===0?heading:'',checked:id===order,run:function(){
+                return {title:tab===vaultWaiting && !id?'Сначала вышедшие':vaultOrders[id],heading:i===0?heading:'',checked:id===order,run:function(){
                     if(id!==order)select(type,id);
                 }};
             });
@@ -242,8 +253,9 @@ function vaultCatalog(object){
         if(!content())return;
         section=-1;
         comp.last=node;
-        context.watching=tab===vaultWatching;
-        context.selected=function(){return content() && tab===vaultWatching && section<0 && comp.last===node;};
+        var selectedTab=tab;
+        context.watching=tab===vaultWatching || tab===vaultWaiting;
+        context.selected=function(){return content() && tab===selectedTab && section<0 && comp.last===node;};
         context.native=function(){
             node.lvNativeMenu=true;
             try{L.Utils.trigger(node,'hover:long');}finally{node.lvNativeMenu=false;}
@@ -261,7 +273,8 @@ function vaultCatalog(object){
             timer=null;
             if(!content())return;
             var fresh=vaultList(vaultEntries(),tab,type,order,liked);
-            if(fresh.length!==list.length || fresh.some(function(e){return !map[e.key];})){
+            var reorder=tab===vaultWaiting && !order && section>=0;
+            if(fresh.length!==list.length || fresh.some(function(e,i){return !map[e.key] || reorder && list[i].key!==e.key;})){
                 var wanted=comp.last && comp.last.lvPoster, key=wanted && wanted.lnGroup;
                 if(key && fresh.length && !fresh.some(function(e){return e.key===key;}))
                     key=fresh[Math.min(comp.active||0,fresh.length-1)].key;

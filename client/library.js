@@ -250,6 +250,11 @@ function prunePosters(){
     try{
         var cutoff=Date.now()-posterAge;
         L.Storage.keys().forEach(function(slot){
+            if(/^lv_calendar_ln-tv-\d+$/.test(slot)){
+                var show=L.Storage.get(slot,'{}');
+                if(show && show.until<cutoff)L.Storage.erase(slot);
+                return;
+            }
             var match=/^ln2_grid_[a-zA-Z0-9_-]+_(ln-(?:tv|movie)-[0-9]+)$/.exec(slot);
             if(!match || byGroup[match[1]] || byArchive[match[1]])return;
             var memo=L.Storage.get(slot,'{}');
@@ -271,12 +276,18 @@ function cardData(m,key){
     }
     return d;
 }
-function remember(movie,key,episodes){
+function remember(movie,key,episodes,tracked){
     if(!key || !movie) return;
     try{
         var d=cardData(movie,key);
         if(d && d.lnSeasons){
-            if(episodes)d.lnSeasons=splitSeasonInfo(d.lnSeasons,episodes);
+            if(episodes){
+                var original=d.lnSeasons;
+                d.lnSeasons=splitSeasonInfo(original,episodes);
+                if(d.lnSeasons!==original)d.lnSeasons[1].split=true;
+            }
+            if(tracked && (movie.last_episode_to_air || movie.next_episode_to_air || d.lnSeasons[1] && d.lnSeasons[1].split))
+                storeShow(key,d.lnSeasons);
             useHints(key,d.lnSeasons);
         }
         if(d && d.poster_path) L.Storage.set(cardSlot(key),{time:Date.now(),data:d});
@@ -302,23 +313,30 @@ function resolveCard(group,done){
     try{memo=L.Storage.get(slot,'{}');}catch(e){}
     if(memo && memo.data && Date.now()-memo.time<posterAge) return finish(memo.data);
     waiters=loadingCards[slot]=[done];
+    requestCard(k,function(d){
+        if(d)remember(d,k);
+        finish(d);
+    });
+}
+// A cached poster can outlive several episodes. Calendar refreshes share the
+// provider fallback, but never treat an old poster as a successful response.
+function requestCard(k,finish,calendar){
+    var parts=k.split('-');
     var route=parts[1]+'/'+parts[2];
     function request(provider,other){
-        if(finished)return;
         var ended=false;
         var timer=setTimeout(failed,4500);
         function failed(){
-            if(ended || finished)return;
+            if(ended)return;
             ended=true;clearTimeout(timer);
             if(other)request(other);else finish();
         }
         function received(m){
-            if(ended || finished)return;
+            if(ended)return;
             var d;
             try{d=cardData(m,k);}catch(e){}
-            if(!d)return failed();
+            if(!d || calendar && !Object.keys(d.lnSeasons||{}).length)return failed();
             ended=true;clearTimeout(timer);d.source=provider;
-            remember(d,k);
             finish(d);
         }
         try{
@@ -450,8 +468,8 @@ function paintNotice(node,key,kind){
     if(detail.text()!==text)detail.text(text);
     if(detail.attr && detail.attr('aria-label')!==news.label)detail.attr('aria-label',news.label);
 }
-function paint(node,rows){
-    var kind=node.attr('data-ln-row'), last=kind==='continue' && continuation(rows);
+function paint(node,rows,profile){
+    var kind=node.attr('data-ln-row'), last=kind==='continue' && vaultContinuation(node.attr('data-ln'),rows,false,profile);
     if(kind==='continue')return vaultPosition(node,last && last.poster,last && last.online?'stream':'');
     if(kind==='downloads')rows=rows.filter(homeTransfer);
     var amount=kind==='catalog' ? downloadedSize(rows).replace(/\./g,',') : '';
@@ -495,16 +513,24 @@ function homeTransfers(){
         return g.key.indexOf('ln-')===0 && g.rows.some(homeTransfer);
     });
 }
-var shownDownloads;
+function homeContinuations(){
+    var items=[];
+    vaultEntries().forEach(function(e){
+        if(e.watching && e.quick && !e.quick.action && e.key.indexOf('ln-')===0)
+            items.push({key:e.key,rows:e.rows.concat(e.archives),rev:e.quick.rev});
+    });
+    return items;
+}
+var shownDownloads, shownWatching;
 function transferKeys(items){
     return items.map(function(item){return item.key;}).sort().join(',');
 }
 function refreshHome(){
-    if(shownDownloads===undefined || !L.Activity || !L.Activity.all || !L.Activity.active)return;
-    var next=transferKeys(homeTransfers());
-    if(next===shownDownloads)return;
+    if((shownDownloads===undefined && shownWatching===undefined) || !L.Activity || !L.Activity.all || !L.Activity.active)return;
     var active=L.Activity.active(), main=L.Activity.all().find(function(a){return a.component==='main';});
-    if(!main || !main.activity){shownDownloads=undefined;return;}
+    if(!main || !main.activity){shownDownloads=shownWatching=undefined;return;}
+    if((shownDownloads===undefined || shownDownloads===transferKeys(homeTransfers())) &&
+        (shownWatching===undefined || shownWatching===transferKeys(homeContinuations())))return;
     if(active!==main){
         if(main.activity.refresh)main.activity.refresh();
     }else{
@@ -512,31 +538,25 @@ function refreshHome(){
         if(document.hidden || idle.playing || vaultPanel || Date.now()-idle.lastInput<5000 || !L.Activity.replace ||
             L.Controller.enabled().name!=='items_line')return;
         // Only rebuild the home activity for a membership change, not each tick.
-        shownDownloads=undefined;
+        shownDownloads=shownWatching=undefined;
         L.Activity.replace();
         return;
     }
-    shownDownloads=undefined;
+    shownDownloads=shownWatching=undefined;
 }
 function homeData(finish,watching){
-    if(!watching)shownDownloads=undefined;
+    if(watching)shownWatching=undefined;
+    else shownDownloads=undefined;
     var sent=false;
     function send(row){if(!sent){sent=true;clearTimeout(timer);finish(row);}}
     var timer=setTimeout(function(){send();},4200);
     refresh(function(){
         if(sent)return;
-        var items=[];
-        var latest=watching?vaultEntries().filter(function(e){return e.watching && (e.rows.length || e.archives.length);}).map(function(e){
-            return {key:e.key,rows:e.rows.concat(e.archives),premiere:e.quick && e.quick.premiere?e.quick:null};
-        }):homeTransfers();
-        if(!watching)shownDownloads=transferKeys(latest);
-        latest.forEach(function(group){
-            if(group.key.indexOf('ln-')!==0)return;
-            var point=watching && (group.premiere || continuation(group.rows));
-            if(point && point.action)return;
-            if(!watching || point)items.push({key:group.key,rows:group.rows,rev:point && point.rev});
-        });
-        if(watching)items.sort(function(a,b){return b.rev-a.rev;});
+        var items=watching?homeContinuations():homeTransfers();
+        if(watching){
+            shownWatching=transferKeys(items);
+            items.sort(function(a,b){return b.rev-a.rev;});
+        }else shownDownloads=transferKeys(items);
         if(!items.length)return send();
         loadPage(items,1,function(page){
             var cards=page.results.filter(function(d){
@@ -813,13 +833,29 @@ function displayPosition(label){
     return String(label||'').replace(/^С(\d+) · Серия /,'Сезон $1 · Серия ');
 }
 function cardActions(key,rows){
-    var resume=vaultContinuation(key,rows,true);
+    var profile, follow;
+    if(!preview && L && vaultLocal() && /^ln-tv-\d+$/.test(key)){
+        profile=vaultProfile(key);
+        follow=vaultFollow(key,rows,profile);
+    }
+    var resume=vaultContinuation(key,rows,true,profile,follow);
+    if(follow && follow.played && !finished(follow.played.p) && !resume)
+        return rows.length?{disk:'Файлы',watching:true}:{watching:true};
     if(!rows.length && !resume)return {};
     var state=rows.length?{disk:'Файлы'}:{}, t=rows[0];
+    if(resume && (resume.airDate || resume.premiere)){
+        state.release=resume;
+        if(resume.action==='news')return state;
+    }
+    // Unknown dates are informational. A future season may also have no tab in Files.
+    if(resume && resume.action==='date' && (!resume.date || !rows.length || resume.number===1 || follow && follow.target)){
+        state.upcoming=resume;
+        return state;
+    }
     if(resume && resume.action){
         state.next=resume;
         state.title=resume.action==='date'?'Следующая серия':resume.action==='download'?'Скачать серию '+resume.number:'Найти серию '+resume.number;
-        state.hint=resume.date?airLabel(resume.date):'Сезон '+resume.season;
+        state.hint=resume.action==='date'?airLabel(resume.date):'Сезон '+resume.season;
         return state;
     }
     if(!preview && !t.archived && key.indexOf('ln-movie-')===0 && rows.length===1 &&
@@ -1015,9 +1051,11 @@ function updateLibrary(res){
     vaultGridRefresh();
     refreshFeed(previous,groups);
     refreshTorrentHints();
+    var homeProfile;
     jq('.ln-badge').each(function(){
-        var node=jq(this);
-        paint(node,node.attr('data-ln-row')==='continue'?fileMatches(node.attr('data-ln')):matches(node.attr('data-ln')));
+        var node=jq(this), watching=node.attr('data-ln-row')==='continue';
+        if(watching && !homeProfile)homeProfile=vaultProfile();
+        paint(node,watching?fileMatches(node.attr('data-ln')):matches(node.attr('data-ln')),homeProfile);
     });
     jq('.ln-actions').each(function(){updateButton(this);});
     jq('.ln-status').each(function(){

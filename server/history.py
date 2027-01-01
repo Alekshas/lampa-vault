@@ -316,9 +316,17 @@ def library_metadata(path, hashes, summary=False):
                 for h, rev in db.execute('SELECT torrent,MAX(rev) FROM progress' + where + ' GROUP BY torrent', batch):
                     data[h]['historyRev'] = rev
                 continue
-            for h, i, stamp in db.execute('SELECT torrent,file,watched FROM watch_dates' + where, batch):
+            # A manual "done" also updates watch_dates. Only a playback revision
+            # can resume a waiting series. Keep the existing history shape.
+            for h, i, stamp, played in db.execute("""
+                    SELECT torrent,file,watched,p.rev>COALESCE(m.rev,0)
+                    FROM watch_dates JOIN progress p USING(torrent,file)
+                    LEFT JOIN manual_changes m USING(torrent,file)""" + where, batch):
                 data[h]['lastWatched'] = max(data[h].get('lastWatched',0), stamp)
                 data[h].setdefault('_watched', {})[i] = stamp
+                plays = data[h].setdefault('playedAt', {})
+                if played:
+                    plays[str(i)] = stamp
             for h, n in db.execute('SELECT torrent,number FROM seasons' + where, batch):
                 data[h]['season'] = n
             for h, i, r, s, d, p in db.execute(
