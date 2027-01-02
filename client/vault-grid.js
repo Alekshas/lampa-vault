@@ -190,9 +190,10 @@ function vaultCatalog(object){
     // the grid without the Down key that normally transfers navigation.
     function resumeGrid(e){
         if(!current() || context.reviewing || vaultPanel || L.Controller.enabled().name!=='head')return;
-        if(e && e.target.lvPoster){
+        var poster=e && vaultPosterNode(e.target);
+        if(poster && poster.lvPoster){
             section=-1;
-            comp.last=e.target;
+            comp.last=poster;
         }
         back('content');
     }
@@ -244,8 +245,8 @@ function vaultCatalog(object){
         context.dismiss=vaultDrawer({title:'Фильтры',rows:rows,focus:type,closed:function(){context.dismiss=null;}});
     }
     function hold(e){
-        var node=e.target;
-        if(!node.lvPoster || node.lvNativeMenu || preview)return;
+        var node=vaultPosterNode(e.target);
+        if(!node || !node.lvPoster || node.lvNativeMenu || preview)return;
         e.stopImmediatePropagation();
         resumeGrid(e);
         if(!content())return;

@@ -857,6 +857,60 @@ assert.match(bundle,/@media\(max-width:600px\)\{[^@]*?\.lv-drawer\{width:100%\}/
 assert.doesNotMatch(bundle,/@media\(max-aspect-ratio:1\/1\)\{[^@]*?\.lv-drawer\{width:100%\}/);
 console.log('Full-card Favorites drawer, native fallback, focus and independent bookmark actions OK');
 
+// A hold may target the artwork. Only the nearest poster can own that event.
+{
+    const show={id:7,title:'Show',first_air_date:'2025-01-14',source:'tmdb'};
+    const marks=[], permit={}, fav={card:[show],look:[7]};
+    let hold, drawer, focus, native;
+    const app={Account:{Permit:permit},Favorite:{full:()=>fav,toggle:(k,card)=>marks.push([k,card])},
+        Controller:{enabled:()=>({name:'content'}),collectionFocus(node){focus=node;}},
+        Utils:{trigger(node,type){assert.equal(type,'hover:long');assert.equal(press(node),false);native=node;}}};
+    vm.runInNewContext(instrument(bundle,`
+        L=app; jq=function(node){return node;};
+        vaultDrawer=onDrawer;
+        capture(vaultHold);
+    `,true),{app,window:{},document:{body:{contains:()=>true}},location:{},onDrawer:o=>{drawer=o;},capture:f=>{hold=f;}});
+    function press(target){
+        let stopped=false;
+        hold({target,type:'hover:long',stopImmediatePropagation(){stopped=true;}});
+        return stopped;
+    }
+    const node=(parentNode,...classes)=>({parentNode,classList:{contains:c=>classes.includes(c)},closest(){return [this];}});
+    const poster={...node(null,'card','selector'),card_data:show};
+    const art=node(node(poster,'card__view'),'card__img');
+    assert.ok(press(art));
+    const action=label=>drawer.rows.find(row=>row.title===label);
+    assert.ok(action('Убрать из «Смотрю»'));
+    drawer.cancel();
+    assert.equal(focus,poster);
+    action('Ещё').run();
+    assert.equal(native,poster);
+    assert.ok(press(art));
+    action('Продолжение следует').run();
+    assert.equal(marks[0][0],'continued');
+    assert.equal(marks[0][1].media_type,'tv');
+    assert.equal(marks[0][1].name,'Show');
+    assert.equal(show.media_type,undefined);
+    assert.equal(show.name,undefined);
+    for(const card of [{...show,source:'cub'},{id:7,title:'Show',number_of_seasons:1},
+        {id:7,title:'Show',seasons:[{season_number:1}]},{id:7,title:'Film',media_type:'movie'}]){
+        assert.ok(press({...poster,card_data:card}));
+        assert.equal(!!action('Продолжение следует'),card.media_type!=='movie');
+        if(card.media_type==='movie')assert.ok(action('Смотрю'));
+    }
+    drawer=null;
+    for(const other of [node(poster,'selector'),{...art,tagName:'BUTTON'},{...art,getAttribute:()=> 'button'},
+        node(poster,'card'),{...poster,lvPoster:show},{...poster,lnCardHold:show},
+        {...node(null,'card','card--collection'),card_data:show}])assert.equal(press(other),false);
+    for(const changes of [{id:0},{gender:1},{lnLocal:true},{source:'external'},{media_type:'person'},
+        {media_type:'movie'},{lnGroup:'ln-movie-7'},{first_air_date:'2025-02-31'}])
+        assert.equal(press({...poster,card_data:{...show,...changes}}),false);
+    permit.sync=true;
+    assert.equal(press(art),false);
+    assert.equal(drawer,null);
+}
+console.log('Nested poster holds, TV metadata, native controls, profile isolation and focus OK');
+
 // Existing Timeline data can come from older clients, bypassing the playback clock.
 // Both explicit card links and the legacy original-title hash must tolerate previews.
 {

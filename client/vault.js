@@ -23,6 +23,16 @@ function vaultKnown(d){
         (!d.media_type || d.media_type==='tv' || d.media_type==='movie') &&
         (!d.source || d.source==='tmdb' || d.source==='cub') && (d.title || d.name);
 }
+// Some catalogue rows supply title instead of name. Only fill in a missing
+// type from TV metadata on this very card. Never look up a bare numeric ID.
+function vaultProfileCard(d,key){
+    if(d.media_type && key!=='ln-'+d.media_type+'-'+d.id || d.lnGroup && d.lnGroup!==key)return null;
+    if(!d.media_type && !d.name && !d.original_name && d.title &&
+        (airDate(d.first_air_date) || episodeNumber(d.number_of_seasons) ||
+        Array.isArray(d.seasons) && d.seasons.some(function(s){return s && episodeNumber(s.season_number);})))
+        d=Object.assign({},d,{media_type:'tv'});
+    return cardData(d,key);
+}
 // Lampac passes the same original-title hash to Timeline as native Lampa.
 // Only associate a reported position after verifying this exact player item.
 // Never store a stream URL, headers, or the rest of the player payload.
@@ -166,7 +176,7 @@ function vaultProfile(focus){
         var k=movieKey(d);
         if(focus && focus!==k)return;
         if(native)ids[d.id]=k;
-        var card=cardData(d,k);
+        var card=vaultProfileCard(d,k);
         if(!card)return;
         if(card.media_type==='movie' && d.original_title && L.Utils && L.Utils.hash){
             var h=L.Utils.hash(d.original_title);

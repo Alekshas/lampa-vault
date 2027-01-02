@@ -196,10 +196,20 @@ function vaultLong(node,d,context){
         rows:rows,cancel:restore,closed:function(){context.reviewing=false;context.dismiss=null;}});
     if(context.dismiss && !context.favoriteButton && typeof vaultHoldSeen==='function')vaultHoldSeen();
 }
+// Lampa may dispatch the non-bubbling hold on the artwork or a badge.
+// A nested control or a different card owns its own long press.
+function vaultPosterNode(node){
+    while(node && node.classList){
+        if(node.classList.contains('card--collection'))return;
+        if(node.classList.contains('card'))return node;
+        if(node.classList.contains('selector') || /^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(node.tagName) ||
+            node.getAttribute && node.getAttribute('role')==='button')return;
+        node=node.parentNode;
+    }
+}
 function vaultHold(e){
-    var node=e.target;
-    if(!node || node.lvPoster || node.lnCardHold || !node.classList ||
-        !node.classList.contains('card') || node.classList.contains('card--collection'))return;
+    var node=vaultPosterNode(e.target);
+    if(!node || node.lvPoster || node.lnCardHold)return;
     vaultCardMenu(e,node,node.card_data);
 }
 function vaultFavoriteEnter(e){
@@ -211,8 +221,9 @@ function vaultFavoriteEnter(e){
 }
 function vaultCardMenu(e,node,card){
     if(node.lvNativeMenu || vaultPanel || !vaultKnown(card) || card.lnLocal || !L.Controller ||
-        !L.Favorite || !L.Favorite.toggle || !L.Utils || !L.Utils.trigger || !vaultLocal() ||
-        !cardData(card,movieKey(card)))return;
+        !L.Favorite || !L.Favorite.toggle || !L.Utils || !L.Utils.trigger || !vaultLocal())return;
+    card=vaultProfileCard(card,movieKey(card));
+    if(!card)return;
     e.stopImmediatePropagation();
     var type=e.type, root=jq(node).closest('.activity,.search,.full-start-new,.full-start');
     vaultLong(node,card,{where:L.Controller.enabled().name,favoriteButton:type==='hover:enter',
