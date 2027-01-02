@@ -10,6 +10,15 @@ function homeSync(){
     // Older clients could keep a current cursor after Lampac replaced the
     // local lists. Replay the server once, without re-seeding from that copy.
     var out=state.out || {}, cursor=state.restored && state.typed ? state.cursor || 0 : 0, offset=state.offset || 0;
+    // Keep the deferral boundary across a restart without a connection.
+    // The next profile response supplies the authoritative server date.
+    var deferrals=state.deferrals||{};
+    Object.keys(deferrals).forEach(function(key){vaultDates[key]=deferrals[key];});
+    function rememberMark(key,value,at){
+        if(key.indexOf('mark:')!==0)return;
+        if(value && value.mark==='scheduled' && at)deferrals[key]=at;
+        else delete deferrals[key];
+    }
     vaultTwins=state.twins||Object.create(null);
     vaultTwinActions={toggle:function(type,card){
         var other=vaultTwins[movieKey(card)];
@@ -49,7 +58,7 @@ function homeSync(){
     }
     function persist(){
         L.Storage.set(slot,{out:out,cursor:cursor,imported:state.imported,offset:offset,restored:state.restored,
-            typed:true,twins:vaultTwins},true);
+            typed:true,twins:vaultTwins,deferrals:deferrals},true);
     }
     function stamp(){return Math.max(1,Date.now()+offset);}
     function favorite(type,card,remove,at){
@@ -150,6 +159,7 @@ function homeSync(){
             var oldKey=type+':'+id;
             if(out[key] && out[key]!==sent[key] || out[oldKey] && out[oldKey]!==sent[oldKey])return;
             if(!pair[2] && !data && (out[oldKey+':movie'] || out[oldKey+':tv']))return;
+            if(type==='mark')rememberMark(key,data,vaultDates[key]);
             if(type==='time'){
                 if(activePlay && activePlay.byHash && id in activePlay.byHash)return;
                 var old=viewed[id];
@@ -246,6 +256,10 @@ function homeSync(){
             if(seed){
                 seeds.splice(0,batch.length);
             }else{
+                // Skip dates for the same in-flight edits that merge() skips.
+                Object.keys(res.dates||{}).forEach(function(key){
+                    if(out[key] && out[key]!==sent[key])delete res.dates[key];
+                });
                 vaultSetDates(res.dates);datesLoaded=true;
                 merging=true;
                 try{merge(res.items,sent);}
@@ -272,6 +286,10 @@ function homeSync(){
     }
     function enqueue(item){
         if(!item)return;
+        if(item.key.indexOf('mark:')===0){
+            vaultDates[item.key]=item.value?item.at:0;
+            rememberMark(item.key,item.value,item.at);
+        }
         // Rewatching A after B in one batch must leave A first in History.
         delete out[item.key];
         out[item.key]=item;

@@ -262,6 +262,66 @@ async function main(){
     await sameId(source);
     await waitingSync(source);
     await viewedSync(source);
+    await deferredSync(source);
+}
+
+async function deferredSync(source){
+    const film=card(815), key='ln-movie-815', id=hash('Deferred movie');
+    const a=device(source), b=device(source);
+    await Promise.all([a.drain(),b.drain()]);
+    async function watch(d,time){
+        await later();
+        const road={time,duration:6000,percent:Math.round(time/60),card:'movie_815',updated:Date.now()};
+        d.mem.file_view[id]=road;
+        d.events['state:changed']({target:'timeline',reason:'update',data:{hash:id,road}});
+        await d.drain();
+    }
+    function check(d,time,waiting){
+        const row=d.api.vaultEntries().find(e=>e.key===key);
+        assert.ok(row.book);
+        assert.equal(row.progress.time,time);
+        assert.equal(row.watching,!waiting);
+        assert.equal(d.api.vaultInLater(row),waiting);
+    }
+    a.change('book',film.id);
+    await watch(a,600);
+    await b.poll();
+    check(b,600,false);
+    await later();
+    b.offline=true;
+    b.change('scheduled',film.id);
+    await b.drain();
+    const restarted=device(source,structuredClone(b.mem),{offline:true});
+    await restarted.drain();
+    check(restarted,600,true);
+    restarted.offline=false;
+    await restarted.poll();
+    await a.poll();
+    check(a,600,true);
+    const cold=device(source,structuredClone(a.mem),{offline:true});
+    await cold.drain();
+    check(cold,600,true);
+    await later();
+    a.change('history',film.id);
+    await a.drain();await restarted.poll();
+    check(restarted,600,true);
+    // Saving a newer position, even after a rewind, ends the deferral.
+    await watch(a,480);
+    await restarted.poll();
+    for(const d of [a,restarted]){
+        check(d,480,false);
+        assert.deepEqual(d.mem[slot].out,{});
+    }
+    // An older reply must not apply its date to a new local deferral.
+    const reload=device(source,structuredClone(a.mem),{hold:true});
+    await reload.drain();
+    await later();
+    reload.change('scheduled',film.id);
+    reload.release();
+    check(reload,480,true);
+    await reload.drain();await restarted.poll();
+    check(restarted,480,true);
+    console.log('PASS deferred movie, offline restart, two devices, rewind and delayed response');
 }
 
 async function viewedSync(source){

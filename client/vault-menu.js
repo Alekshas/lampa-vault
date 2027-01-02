@@ -95,7 +95,7 @@ function vaultDrawer(o){
 function vaultLong(node,d,context){
     if(vaultPanel || context.reviewing || context.dead)return;
     var key=d.lnGroup||movieKey(d), tasks=fileMatches(key), local=matches(key);
-    function current(){return vaultEntries().find(function(e){return e.key===key;})||{};}
+    function current(){return vaultEntries(key)[0]||{};}
     var entry=current();
     var point=entry.quick || (!context.watching && !entry.waiting && vaultContinuation(key,tasks,false));
     var rows=[], title=d.title||d.name||(tasks[0]||{}).name;
@@ -117,10 +117,15 @@ function vaultLong(node,d,context){
         // A sync while the drawer was open may have already applied this action.
         var now=current();
         if(!!now[kind]!==!!entry[kind] || kind==='watched' && (now.viewed!==entry.viewed || now.fresh!==entry.fresh) ||
+            kind==='defer' && (!now.watching || now.watched) ||
             kind==='later' && (now.book!==entry.book ||
-            now.wath!==entry.wath || now.scheduled!==entry.scheduled))return restore();
+            now.wath!==entry.wath || now.scheduled!==entry.scheduled || now.deferred!==entry.deferred))return restore();
         if(kind==='liked')actions.toggle('like',card);
-        else if(kind==='later'){
+        else if(kind==='defer'){
+            // A previous deferral may have expired after a new playback.
+            if(now.scheduled)actions.remove('scheduled',card);
+            actions.toggle('scheduled',card);
+        }else if(kind==='later'){
             if(!now.later)actions.toggle('wath',card);
             else ['book','wath','scheduled'].forEach(function(type){
                 if(now[type])actions.remove(type,card);
@@ -135,9 +140,9 @@ function vaultLong(node,d,context){
             actions.remove(now.continued?'continued':'look',card);
         }else{
             if(kind==='watched' && now.autoWatched)return restore();
-            // Lampa replaces the previous mark. Keep a scheduled title in the
-            // separate watchlist when changing its viewing status.
-            if(now.scheduled && !now.wath)actions.toggle('wath',card);
+            // Preserve a planned title, but don't create a second bookmark
+            // when returning from a deferral with a saved position.
+            if(now.scheduled && !now.progress && !now.wath)actions.toggle('wath',card);
             var mark=kind==='watched'?'viewed':now[kind]?'thrown':kind==='waiting'?'continued':'look';
             // A newer release or watch may have superseded a manual mark.
             // Reapplying it must give it a fresh date instead of toggling it off.
@@ -177,7 +182,11 @@ function vaultLong(node,d,context){
         run:function(){openFiles(key,context.where,true);}});
     if(!d.lnLocal && vaultKnown(d) && vaultLocal() && L.Favorite && L.Favorite.toggle){
         var first=rows.length;
-        if(vaultCanWait(entry) || entry.later)rows.push(status('later','На потом',vaultIcons.later));
+        if(entry.watching && !entry.watched)rows.push({title:'Отложить на потом',icon:vaultIcons.later,
+            run:function(){change('defer');}});
+        else if(!entry.deferred && vaultCanWait(entry))rows.push(status('later','На потом',vaultIcons.later));
+        else if(!entry.deferred && (entry.book || entry.wath))rows.push({title:'Снять закладку',icon:vaultIcons.later,
+            checked:true,run:function(){change('later');}});
         rows.push(status('watching','Смотрю',vaultIcons.play));
         if(key.indexOf('ln-tv-')===0)rows.push(status('waiting','Продолжение следует',vaultIcons.date));
         rows.push(status('watched','Просмотрено',vaultIcons.eye),status('liked','Нравится',vaultIcons.heart));

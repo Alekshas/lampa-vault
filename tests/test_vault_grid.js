@@ -101,7 +101,7 @@ function posterActions(quick){
 }
 const held=posterActions({hash:'x',id:7,label:'С2 · Серия 5 · 02:30'});
 assert.deepEqual(Array.from(held.rows,r=>r.title),
-    ['Продолжить','Файлы','Убрать из «Смотрю»','Продолжение следует','Просмотрено','Нравится']);
+    ['Продолжить','Файлы','Отложить на потом','Убрать из «Смотрю»','Продолжение следует','Просмотрено','Нравится']);
 held.rows[0].run();
 assert.deepEqual(Array.from(held.calls[0]),['ln-tv-9','content',7,true]);
 const release=posterActions({action:'search',season:2,number:6});
@@ -721,7 +721,13 @@ console.log('Poster positions, original video order including skipped items, sil
         L={Favorite:{full:function(){return {card:[{id:7,name:'Series',media_type:'tv',vote_average:8.57}],viewed:[7]};}}};
         vaultDates['mark:7:tv']=+new Date(2025,4,10,12);
         seasonHints['ln-tv-7']={1:{count:1,next:{number:1,date:'2025-05-14'}}};
-        capture({vaultPaint,vaultHint,cardActions,vaultEntries,notice:function(task){
+        capture({vaultPaint,vaultHint,cardActions,vaultEntries,bookmark:function(mark,updated){
+            var fav={card:[{id:8,title:'Movie'}],book:[8]};
+            fav[mark]=[8];
+            vaultDates['mark:8:movie']=200;
+            L.Favorite.full=function(){return fav;};
+            L.Storage={get:function(key){return key==='file_view'?{12:{time:100,percent:10,updated:updated,card:'movie_8'}}:{};}};
+        },notice:function(task){
             cache=[task];
             seasonHints[task.key]={3:{last:{number:12,date:'2025-05-14'}}};
             notices[task.key]=noticeFor(task.key);
@@ -788,6 +794,11 @@ console.log('Poster positions, original video order including skipped items, sil
     ui.vaultHint(bar,task.key,[task],{});
     assert.equal(panel.text(),'Вышла · С3 · Серия 12');
     assert.ok(panel.find('.lv-hint').classes.has('lv-fresh'));
+    for(const [mark,updated,text] of [['scheduled',100,'На потом'],['scheduled',210,'Смотрю'],['thrown',220,'']]){
+        ui.bookmark(mark,updated);
+        ui.vaultHint(bar,'ln-movie-8',[],{});
+        assert.equal(panel.text(),text);
+    }
     assert.match(source,/\.lv-rated \.card__vote\{display:none/);
     assert.match(source,/\.card__title\[data-lv-score\]:after\{content:attr\(data-lv-score\)/);
     assert.match(source,/\.lv-position-text\.lv-news\{color:#99f5c5/);
@@ -943,3 +954,116 @@ console.log('Nested poster holds, TV metadata, native controls, profile isolatio
     }
 }
 console.log('Short movie previews, Timeline hashes, exact 30-second boundary and manual marks OK');
+
+// Use Lampa's exclusive viewing marks and independent bookmarks. Recreate
+// the extension between actions to keep only the profile and file history.
+for(const tv of [false,true])for(const downloaded of [false,true]){
+    const card=tv?{id:7,name:'Series',media_type:'tv'}:{id:7,title:'Film',media_type:'movie'};
+    const favorite={card:[card],history:[7]};
+    if(!downloaded)favorite.book=[7];
+    const memory={favorite,file_view:{}}, files=[];
+    let now=time;
+    function save(seconds,at,rev){
+        const point={time:seconds,duration:1800,percent:Math.floor(seconds/18)};
+        if(downloaded){
+            files[0]={...active,key:tv?'ln-tv-7':'ln-movie-7',hash:'copy',
+                tracks:[{id:4,name:tv?'S02E03.mkv':'Film.mkv',ready:true}],
+                history:{4:{...point,rev}},lastWatched:at,playedAt:{4:at}};
+        }else memory.file_view[71]={...point,updated:at,...(tv?{card:'tv_7',season:2,episode:3}:{card:'movie_7'})};
+    }
+    function load(){
+        let client;
+        vm.runInNewContext(instrument(bundle,`
+            Date.now=clockNow;
+            cache=files.slice();
+            cache.forEach(function(t){t.watch=summary(t,true);});
+            var fav=memory.favorite, marks=['look','viewed','continued','scheduled','thrown'], drawer;
+            function edit(type,card,remove){
+                fav[type]=remove?[]:[card.id];
+                vaultStateChange({target:'favorite',reason:'update',type:type,method:remove?'remove':'add',card:card});
+            }
+            L={Favorite:{full:function(){return fav;},
+                remove:function(type,card){edit(type,card,true);},
+                toggle:function(type,card){
+                    if(marks.includes(type))marks.forEach(function(old){
+                        if(old!==type && (fav[old]||[]).includes(card.id))edit(old,card,true);
+                    });
+                    edit(type,card,(fav[type]||[]).includes(card.id));
+                }},
+                Storage:{get:function(k){return memory[k]||{};},set:function(k,v){memory[k]=v;}}};
+            vaultDrawer=function(o){drawer=o;};
+            expose({entry:function(){return vaultEntries()[0];},change:vaultStateChange,
+                menu:function(){vaultLong({},fav.card[0],{watching:vaultEntries()[0].watching});return drawer.rows;}});
+        `,true),{window:{},location:{},document:{body:{contains:()=>false}},memory,files,
+            clockNow:()=>now,expose:v=>client=v});
+        return client;
+    }
+    const watching=downloaded?['Смотрю','Скачанные','Все']:['Смотрю','Все'];
+    const later=downloaded?['Скачанные','На потом','Все']:['На потом','Все'];
+    const hidden=downloaded?['Скачанные','Все']:['Все'];
+    const defer='Отложить на потом', hide='Убрать из «Смотрю»';
+    function check(client,tabs,seconds){
+        const entry=client.entry();
+        assert.deepEqual(tabsFor(entry),tabs);
+        assert.equal(entry.progress.time,seconds);
+        if(downloaded){
+            assert.equal(entry.rows[0].hash,'copy');
+            assert.equal(entry.rows[0].tracks[0].id,4);
+        }else assert.deepEqual(favorite.book,[7]);
+    }
+    function choose(client,title){
+        const rows=client.menu(), action=rows.find(r=>r.title===title);
+        assert.ok(action,title+' missing from '+rows.map(r=>r.title).join(', '));
+        if(title===defer)assert.ok(rows.some(r=>r.title===hide));
+        const snapshot=()=>JSON.stringify([memory.file_view,files.map(t=>[t.history,t.playedAt,t.tracks])]);
+        const before=snapshot();
+        action.run();
+        assert.equal(snapshot(),before);
+    }
+    save(600,now-60000,1);
+    let client=load();
+    check(client,watching,600);
+    choose(client,defer);
+    check(client,later,600);
+    now+=60000;
+    client=load();
+    // Opening the card or refreshing history does not prove a new playback.
+    client.change({target:'favorite',reason:'update',type:'history',method:'add',card});
+    check(client,later,600);
+    if(downloaded && tv){
+        files[0].history[5]={time:1800,duration:1800,percent:100,rev:2};
+        files[0].lastWatched=now;
+        // A manual check changes lastWatched, but the file is absent from playedAt.
+        assert.deepEqual(tabsFor(load().entry()),later);
+        delete files[0].history[5];
+    }
+    save(665,now,2);
+    client=load();
+    check(client,watching,665);
+    now+=60000;
+    choose(client,defer);
+    check(client,later,665);
+    client=load();
+    check(client,later,665);
+    choose(client,'Смотрю');
+    check(client,watching,665);
+    choose(client,hide);
+    check(client,hidden,665);
+    now+=60000;
+    save(730,now,3);
+    client=load();
+    check(client,hidden,730);
+    choose(client,'Смотрю');
+    check(client,watching,730);
+    if(!tv){
+        const stale=client.menu().find(r=>r.title===defer);
+        now+=60000;
+        save(1800,now,4);
+        if(!downloaded)stale.run();
+        const done=load();
+        assert.ok(done.entry().watched);
+        assert.ok(!done.menu().some(row=>row.title===defer || row.title==='Убрать из «На потом»'));
+        assert.ok(!(favorite.scheduled||[]).length);
+    }
+}
+console.log('Defer vs hide, reload, automatic and manual resume for movies, episodes, files and Timeline OK');

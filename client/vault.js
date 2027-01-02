@@ -211,6 +211,9 @@ function vaultProfile(focus){
     function isMark(type){return ['look','continued','viewed','scheduled','thrown'].indexOf(type)>=0;}
     return {typed:typed,points:points,furthest:furthest,episodes:episodes};
 }
+function vaultPlayedAt(t,id,p){
+    return t.playedAt?t.playedAt[id]:t.watch && t.watch.rev===p.rev && t.lastWatched;
+}
 // A replay of an old episode cannot dismiss a new season. Keep the actual
 // copy and its position, including when a later replay is on another device.
 function vaultFollow(key,rows,profile){
@@ -248,8 +251,7 @@ function vaultFollow(key,rows,profile){
     });
     Object.keys(copies).forEach(function(id){
         var v=copies[id], t=v.t;
-        var time=t.playedAt?t.playedAt[v.f.id]:t.watch && t.watch.rev===v.p.rev && t.lastWatched;
-        consider(v.slot,v.p,time,t,v.f);
+        consider(v.slot,v.p,vaultPlayedAt(t,v.f.id,v.p),t,v.f);
     });
     return {at:at,target:target,played:played};
 }
@@ -311,7 +313,7 @@ function vaultContinuation(key,rows,suggest,profile,follow){
 }
 // Manual lists survive downloads, viewing and automatic calendar transitions.
 function vaultCanWait(e){
-    return !(e.watching || e.waiting || e.watched || e.progress);
+    return !(e.watching || e.waiting || e.watched || e.progress && !e.deferred);
 }
 function vaultInLater(e){
     return (e.later || e.autoLater) && vaultCanWait(e);
@@ -331,7 +333,7 @@ function vaultReleaseDate(key,point,at){
     return episode && episode.aired && at && episode.date>dateKey(at)?episode.date:'';
 }
 // Without a profile server Lampa keeps the mark, but not the time it was set.
-// Only compare a local date with the very same mark on the same TV card.
+// Only compare a local date with the same mark on the same typed card.
 function vaultStatusDate(key,e){
     var at=vaultDates[vaultListKey('mark',key)];
     if(at || !L.Storage || !L.Storage.get || !e.viewed && config && config.syncOrigin===page)return at;
@@ -346,7 +348,19 @@ function vaultStatusDate(key,e){
     }
     return 0;
 }
-function vaultEntries(){
+// An explicit deferral is newer than the existing position. A visit to the
+// full page, a manual checkmark or a calendar refresh is not a new play.
+function vaultDeferred(key,rows,online){
+    var at=vaultStatusDate(key,{scheduled:true});
+    if(!at || online && online.updated>at)return false;
+    return !rows.some(function(t){
+        return !t.pick && Object.keys(t.history||{}).some(function(id){
+            var p=t.history[id];
+            return started(p) && vaultPlayedAt(t,id,p)>at;
+        });
+    });
+}
+function vaultEntries(onlyKey){
     var profile=vaultProfile(), all=profile.typed;
     function include(t){
         var key=groupKey(t);
@@ -354,7 +368,8 @@ function vaultEntries(){
     }
     cache.forEach(include);
     archiveRows.forEach(include);
-    return calendarOrder(Object.keys(all)).map(function(key){
+    var keys=onlyKey?(all[onlyKey]?[onlyKey]:[]):calendarOrder(Object.keys(all));
+    return keys.map(function(key){
         var e=all[key], rows=matches(key), archives=byArchive[key]||[], tasks=fileMatches(key);
         e.key=key;e.rows=rows;e.archives=archives;
         if(!e.card && L.Storage && L.Storage.get){
@@ -396,9 +411,10 @@ function vaultEntries(){
         var fresh=!!(point && !onlineResume && (released || point.premiere && !tracking));
         e.autoWatching=!!((isTv || !complete) && (point || onlineResume || played && !complete));
         e.autoWaiting=!!(isTv && !onlineResume && (upcoming || fresh));
-        e.waiting=!!(isTv && !e.thrown && (e.autoWaiting && (!e.look || played) ||
+        e.deferred=!!(e.scheduled && p && (isTv || !complete) && vaultDeferred(key,tasks,online));
+        e.waiting=!!(isTv && !e.deferred && !e.thrown && (e.autoWaiting && (!e.look || played) ||
             e.continued && !(played && e.autoWatching)));
-        e.watching=!!(!e.waiting && !e.thrown && (!e.viewed || played) &&
+        e.watching=!!(!e.deferred && !e.waiting && !e.thrown && (!e.viewed || played) &&
             (e.autoWatching || e.look || !isTv && e.continued));
         // Finishing one episode is not proof of finishing a series.
         e.autoWatched=!!(!isTv && complete);
@@ -436,7 +452,7 @@ function vaultStateChange(e){
         var type=['like','history','wath','book'].indexOf(e.type)>=0?e.type:'mark';
         var key=movieKey(e.card), at=e.method==='remove'?0:Date.now();
         vaultDates[vaultListKey(type,key)]=at;
-        if((e.type==='continued' || e.type==='look' || e.type==='viewed') && key.indexOf('ln-tv-')===0 &&
+        if((e.type==='scheduled' || (e.type==='continued' || e.type==='look' || e.type==='viewed') && key.indexOf('ln-tv-')===0) &&
             (!config || config.syncOrigin!==page) && L.Storage && L.Storage.set){
             try{L.Storage.set('lv_mark_'+key,at?{type:e.type,at:at}:null,true);}catch(ignore){}
         }
@@ -461,16 +477,18 @@ function vaultHint(bar,key,rows,state){
         if(vaultLocal() && vaultTwins[key])return !!vaultTwins[key][type];
         return (fav[type]||[]).some(function(i){return String(i)===id;});
     }
-    if(state.upcoming){
+    var listed=(has('scheduled') || has('book') || has('wath')) && vaultEntries(key)[0];
+    if(listed && listed.deferred){
+        glyph=vaultIcons.later;text='На потом';
+    }else if(state.upcoming){
         glyph=vaultIcons.date;text=vaultWaitingLabel(state.upcoming);
     }else if(state.release){
         glyph=vaultIcons.fresh;text=vaultReleaseLabel(state.release);
     }else if(news && !has('viewed')){
         glyph=vaultIcons.fresh;text=news.number?vaultReleaseLabel(news):news.label+' · С'+news.season;
-    }else if(state.watching || has('viewed') && (state.resume || state.next)){
+    }else if(state.watching || listed && listed.watching || has('viewed') && (state.resume || state.next)){
         glyph=vaultIcons.play;text='Смотрю';
-    }else if(has('like') || has('viewed') || ((has('book') || has('wath') || has('scheduled')) &&
-        !matches(key).length && !state.resume && !has('look') && !has('continued'))){
+    }else if(has('like') || has('viewed') || listed && vaultInLater(listed)){
         var watched=vaultDate(vaultDates[vaultListKey('history',key)]);
         glyph=has('like')?vaultIcons.heart:has('viewed')?vaultIcons.check:vaultIcons.later;
         text=(has('like')?'Нравится':has('viewed')?'Просмотрено':'На потом')+
