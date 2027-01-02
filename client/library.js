@@ -855,7 +855,7 @@ function cardActions(key,rows){
     if(resume && resume.action){
         state.next=resume;
         state.title=resume.action==='date'?'Следующая серия':resume.action==='download'?'Скачать серию '+resume.number:'Найти серию '+resume.number;
-        state.hint=resume.action==='date'?airLabel(resume.date):'Сезон '+resume.season;
+        state.hint=resume.action==='date'?vaultWaitingLabel(resume):'Сезон '+resume.season;
         return state;
     }
     if(!preview && !t.archived && key.indexOf('ln-movie-')===0 && rows.length===1 &&

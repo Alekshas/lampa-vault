@@ -92,6 +92,7 @@ body.platform--browser .ln-back,body.mouse--controll .ln-back{display:block}
 .ln-actions .ln-resume .ln-symbol{display:flex;justify-content:center;flex:none;width:1.9em}
 .ln-card .ln-symbol svg{width:1.28em!important;height:1.28em!important;margin:0!important}
 .ln-card .ln-copy{min-width:0;max-width:8.4em;overflow:hidden;text-align:left;line-height:1.13}
+.ln-card.ln-scheduled .ln-copy{max-width:14em}
 .ln-card:not(.focus) .ln-copy{display:none}
 .ln-card .ln-copy b,.ln-card .ln-copy small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ln-card .ln-copy b{font-size:.88em;font-weight:600}

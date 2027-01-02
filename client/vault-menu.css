@@ -13,6 +13,8 @@ body:not(.no--animation) .lv-drawer{animation:lv-drawer-in .2s ease}
 .lv-section{margin:1em .82em .43em;color:#b1bfce;font-size:1.07em}
 .lv-option{min-height:2.84em;font-size:1.28em;display:flex;align-items:center;padding:.5em .7em;line-height:1.25;border-radius:.6em}
 .lv-name{overflow-wrap:anywhere;min-width:0}
+.lv-option .lv-name:last-child{overflow-wrap:break-word;word-break:normal;text-wrap:balance}
+.lv-option+.lv-sub{margin-top:1.15em;margin-bottom:0;font-size:1em}
 .lv-option svg,.lv-hint svg{width:1.08em;height:1.08em;display:block;flex:none}
 .lv-ico,.lv-note,.lv-tick{display:flex;align-items:center;flex:none}
 .lv-ico{margin-right:.67em}

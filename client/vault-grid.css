@@ -13,9 +13,11 @@
 .lv-grid .lv-empty{margin:8vh auto;text-align:center;font-size:1.2em;color:#d4dce6;width:100%}
 .lv-grid .lv-reset{display:table;margin:1.35em auto 0;padding:.3em .65em;cursor:pointer;background:rgba(255,255,255,.12);border-radius:.28em;color:white}
 .lv-grid .mapping--grid>.card{padding-bottom:1.65em}
-.lv-grid .card .card__marker,.lv-grid .card .card__icons{display:none}
-.lv-grid .card .card__title{font-weight:600;letter-spacing:-.016em}
-.lv-grid .card .lv-caption{display:flex;align-items:center;min-height:1.23em;color:#e3e5e9;font-size:1.025em;font-weight:400;line-height:1.23;letter-spacing:-.012em;margin-top:.51em}
+.lv-grid .card .card__marker,.lv-grid .card .card__icons,.lv-grid .card .card__age,.lv-grid .lv-rated .card__vote{display:none}
+.lv-grid .card .card__title{font-size:1.16em;font-weight:600;letter-spacing:-.016em}
+.lv-grid .card__title[data-lv-score]{position:relative;padding-right:2.72em;overflow-wrap:break-word}
+.lv-grid .card__title[data-lv-score="10.0"]{padding-right:3.18em}
+.lv-grid .card__title[data-lv-score]:after{content:attr(data-lv-score);position:absolute;top:.08em;right:0;font-size:.84em;color:#d9dce1;font-variant-numeric:tabular-nums;padding-left:1.12em;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23d9dce1' d='M12 1.5l3.2 7 7.6.8-5.7 5.2 1.6 7.5-6.7-3.8L5.3 22l1.6-7.5L1.2 9.3l7.6-.8z'/%3E%3C/svg%3E") no-repeat left center/.96em .96em}
 .card .lv-text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card .lv-clock{flex:none;white-space:pre;font-variant-numeric:tabular-nums}
 .card .lv-mark{display:flex;align-items:center;flex:none;margin-right:.4em}
@@ -23,8 +25,8 @@
 .lv-grid .lv-mark.lv-stream{color:#c6d6ff}
 .lv-grid .lv-mark.lv-heart{color:#ff9097}
 .lv-grid .lv-mark.lv-fresh{width:.42em;height:.42em;background:#7decb4;border-radius:50%}
-.lv-grid .card .lv-caption.lv-news{color:#99f5c5;font-weight:600}
-.lv-grid .lv-loading{position:absolute;height:.26em;bottom:0;left:0;border-radius:.14em;background:#a6d9fc}
+.lv-grid .card .lv-position-text.lv-news{color:#99f5c5}
+.lv-grid .lv-position-text .lv-text{white-space:normal;text-align:center;text-wrap:balance;overflow-wrap:break-word}
 /* Same overlay on the Vault grid and its Continue row on Lampa's home screen. */
 .card.lv-watching .card__age,.card.lv-watching .card__marker,.card.lv-watching .card__vote,.card.lv-watching .card__quality,.card.lv-watching .card-watched{display:none}
 .card .lv-position{position:absolute;left:0;right:0;bottom:0;z-index:2;pointer-events:none;border-radius:0 0 1em 1em;padding:3.3em .32em 1.12em;background:linear-gradient(transparent,rgba(6,10,16,.91) 74%,#060a10)}
@@ -40,6 +42,8 @@ body.light--version .card .lv-position{border-radius:0 0 .4em .4em}
 .lv-position-text .lv-clock{color:#e3e5e9}
 .lv-position-track{display:none;position:absolute;left:8%;right:8%;bottom:.48em;height:.25em;background:rgba(255,255,255,.32);border-radius:.2em}
 .lv-position-track span{display:block;height:100%;border-radius:inherit;background:white}
+.lv-grid .lv-position-track.lv-loading{display:block}
+.lv-grid .lv-position-track.lv-loading span{background:#a6d9fc}
 .card.focus .lv-position-track,.card.hover .lv-position-track{display:block}
 .head__title .lv-space{display:inline-block;margin-left:1.12em;color:#eceff2;font-size:.73em;font-weight:400}
 .head__title .lv-space.ln-deficit{color:#ffcb8f}

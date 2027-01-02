@@ -310,6 +310,7 @@ function noticeFor(key){
     if(!plan || plan.count<=max)return;
     var fresh=plan.entries.filter(function(e){return e.aired && e.number>max;});
     if(fresh.length)return {season:n,total:plan.count,count:fresh.length,
+        number:fresh.length===1?fresh[0].number:undefined,
         label:fresh.length===1?'Вышла '+fresh[0].number+'-я серия':'Новые серии · +'+fresh.length};
 }
 function calendarChanged(key){

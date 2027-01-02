@@ -70,7 +70,7 @@ function mockElements(created){
             created(this,html);
         }
         appendTo(parent){if(parent.items)parent.items.push(this);return this}
-        children(){let a=this.items;return {eq:i=>{assert.ok(a[i],'cell '+i+' of '+a.length);return a[i]},length:a.length,attr(){return this},removeClass(){return this}}}
+        children(){let a=this.items;return {...a.map(el=>el[0]),eq:i=>{assert.ok(a[i],'cell '+i+' of '+a.length);return a[i]},length:a.length,attr(){return this},removeClass(){return this}}}
         empty(){this.items=[];return this}
         attr(k,v){if(v===undefined)return this.store[k];this.store[k]=v;return this}
         data(k,v){return this.attr(k,v)}
@@ -855,7 +855,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     const doc={hidden:false,addEventListener(n,fn){hiddenHandler=fn},removeEventListener(n,fn){if(hiddenHandler===fn)hiddenHandler=null}};
     function request(route,d,ok,fail){
         if(route==='list'){
-            assert.equal(d.scope,tv);
+            assert.equal(d.scope,tv);assert.equal(d.seasonMarks,true);
             ok({items:rows});
             return {abort(){pending=null}};
         }
@@ -864,9 +864,11 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
         pending={d,ok,fail};
         return {abort(){pending=null}};
     }
-    const watch=new Function('document','setTimeout','clearTimeout','call',
-        f.slice(f.indexOf('    function watchFiles('),f.indexOf('    function openSeasons('))+'return watchFiles;'
-    )(doc,(cb,ms)=>{assert.ok(!timer);timer={cb,ms};return timer},()=>{timer=null},request);
+    let watch;
+    vm.runInNewContext(instrument(f,'call=request;expose(watchFiles);',true),{
+        window:{},location:{},document:doc,request,expose:fn=>watch=fn,
+        setTimeout(cb,ms){assert.ok(!timer);timer={cb,ms};return timer},clearTimeout(){timer=null}
+    });
     const first=part('e',['S01E01.mkv','S01E02.mkv']);
     const ready=part('f',['S02E01.mkv']);
     first.files[0].progress=.42;first.files[0].url='';
@@ -923,7 +925,7 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     const b=part('b',['S03E01.mkv','S03E02.mkv']);
     const cinema=part('c',['Film.mkv']);cinema.key='ln-movie-987';
     const sample=[a,b,cinema].map(x=>({...x,progress:1,size:900,state:'stalledUP'}));
-    const discarded=[],cancelled=[];
+    const discarded=[],cancelled=[],seasonWrites=[];
     let delayedFiles,holdFiles=false,onlineRequests=[],onlineSave;
     let instance='first',deadline,aborted=0,smbRequest,allowSmb=false,now=Date.now();
     class Req{
@@ -936,7 +938,11 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
                 delayedFiles=()=>{this.status=200;this.responseText=JSON.stringify(data);this.onload();};
                 return;
             }
-            if(this.url.endsWith('/list'))data={items:sample,instance};
+            if(this.url.endsWith('/list'))data={items:sample,instance,seasonMarks:d.seasonMarks?[]:undefined};
+            if(this.url.endsWith('/season-marks')){
+                seasonWrites.push(d);
+                data={instance,seasonMarks:[{key:d.key,season:d.season,rev:d.rev+1,episodes:d.episodes}]};
+            }
             if(this.url.endsWith('/online')){
                 onlineRequests.push(d);
                 data=data.files[d.id].url?{ready:true}:{link:'magnet:?xt=urn:btih:'+d.hash,proof:'test-proof',history:data.history};
@@ -1440,6 +1446,39 @@ console.log('Mixed seasons, anime, ambiguous ranges, variants and cross-torrent 
     assert.equal(started.episode,9);assert.equal(started.playlist.length,11);
     assert.equal(queries,3);
     console.log('Calendar: 11 local, 12 released, 13 dated, 20 planned, remote search, delayed reply, focus and playlist OK');
+    // Keep counters out of the action row on TV. Only confirmed releases are marked.
+    {
+        l.Controller.enabled=()=>({name:'ln_seasons'});
+        open(tv,'content');controller.up();controller.up();
+        const seasonTab=focus, history=structuredClone(s3.history);
+        function seasonAction(title,subtitle,cancel=false){
+            drawerOpts=null;
+            seasonTab.handlers['hover:long']();
+            assert.equal(drawerOpts.title,'Сезон 3');
+            assert.equal(drawerOpts.subtitle,'Монолог фармацевта · Вышло 12 серий'+subtitle);
+            assert.deepEqual(Array.from(drawerOpts.rows,r=>[r.title,r.subtitle]),[[title,undefined]]);
+            focus=null;
+            drawerOpts.closed();
+            if(cancel)drawerOpts.cancel();else drawerOpts.rows[0].run();
+            assert.equal(focus,seasonTab);
+        }
+        seasonAction('Отметить просмотренным','',true);
+        assert.deepEqual(seasonWrites,[]);
+        seasonAction('Отметить просмотренным','');
+        assert.equal(focus.text(),'Сезон 3 ✓');
+        assert.match(grid().items[11].attr('aria-label'),/Просмотрено/);
+        assert.doesNotMatch(grid().items[12].attr('aria-label'),/Просмотрено/);
+        seasonAction('Снять отметки сезона',' · Отмечено вручную 12');
+        assert.equal(focus.text(),'Сезон 3');
+        assert.doesNotMatch(grid().items[11].attr('aria-label'),/Просмотрено/);
+        assert.deepEqual(seasonWrites,[
+            {key:tv,season:3,instance,rev:0,action:'mark',episodes:Array.from({length:12},(_,i)=>i+1)},
+            {key:tv,season:3,instance,rev:1,action:'clear',episodes:[]}
+        ]);
+        assert.deepEqual(s3.history,history);
+        controller.back();delete l.Controller.enabled;
+        console.log('Season drawer: short actions, counters, cancel, mark and clear released episodes OK');
+    }
     sample.splice(0,sample.length,{...film,files:[],state:'metaDL'});
     win.__lampaNAS2=win.__lampaVault=false;l.Component=null;
     runView(f.replace('/*NAS_V2_CONFIG*/null',JSON.stringify({preview:true,server:'http://nas.test',origins:['http://nas.test']})));

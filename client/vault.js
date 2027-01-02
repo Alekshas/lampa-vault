@@ -303,11 +303,13 @@ function vaultCanWait(e){
 function vaultInLater(e){
     return (e.later || e.autoLater) && vaultCanWait(e);
 }
+function vaultEpisodeLabel(point){
+    return 'С'+point.season+' · Серия '+point.number;
+}
 function vaultWaitingLabel(upcoming){
     if(!upcoming)return 'Дата выхода неизвестна';
-    var label='С'+upcoming.season+' Э'+upcoming.number;
-    if(upcoming.date)return label+' · '+airLabel(upcoming.date);
-    return upcoming.number===1?'Ожидается сезон '+upcoming.season:label+' · Дата уточняется';
+    if(!upcoming.date && upcoming.number===1)return 'Ожидается сезон '+upcoming.season;
+    return vaultEpisodeLabel(upcoming)+' · '+airLabel(upcoming.date);
 }
 function vaultReleaseDate(key,point,at){
     if(point && point.airDate)return !at || point.airDate>dateKey(at)?point.airDate:'';
@@ -394,7 +396,7 @@ function vaultEntries(){
         e.progress=p;
         e.caption='';
         if(point && !onlineResume){
-            if(point.premiere)e.caption='Новый сезон · С'+point.season+' Э1';
+            if(point.premiere)e.caption=vaultReleaseLabel(point);
             else if(point.action==='download')e.caption='С'+point.season+' · Докачать серию '+point.number;
             else e.caption=point.action==='search'?'С'+point.season+' · Найти серию '+point.number:point.label;
             if((e.watching || e.waiting && fresh) && point.action!=='news')e.quick=point;
@@ -406,15 +408,14 @@ function vaultEntries(){
         if(e.waiting){
             e.fresh=fresh;
             e.airDate=fresh?released || point.airDate:upcoming && upcoming.date;
-            if(!fresh)e.caption=vaultWaitingLabel(upcoming);
-            else e.caption=vaultReleaseLabel(point);
+            e.caption=fresh?vaultReleaseLabel(point):vaultWaitingLabel(upcoming);
         }
         return e;
     });
 }
 function vaultReleaseLabel(point){
-    if(point.action==='news')return 'Новые серии · С'+point.season;
-    return (point.premiere?'Новый сезон · С':'Вышла С')+point.season+' Э'+point.number;
+    if(!point.number || point.action==='news')return 'Новые серии · С'+point.season;
+    return 'Вышла · '+vaultEpisodeLabel(point);
 }
 function vaultStateChange(e){
     if(!e || !vaultLocal())return;
@@ -452,7 +453,7 @@ function vaultHint(bar,key,rows,state){
     }else if(state.release){
         glyph=vaultIcons.fresh;text=vaultReleaseLabel(state.release);
     }else if(news && !has('viewed')){
-        glyph=vaultIcons.fresh;text=news.label+' · Сезон '+news.season;
+        glyph=vaultIcons.fresh;text=news.number?vaultReleaseLabel(news):news.label+' · С'+news.season;
     }else if(state.watching || has('viewed') && (state.resume || state.next)){
         glyph=vaultIcons.play;text='Смотрю';
     }else if(has('like') || has('viewed') || ((has('book') || has('wath') || has('scheduled')) &&

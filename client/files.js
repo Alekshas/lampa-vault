@@ -1310,17 +1310,18 @@ function openSeasons(key,where,resume,remembered,startTasks,picker,restart,sugge
                 });
             }
             if(released.some(function(number){return !episodeChecked(key,n,number);}))
-                options.push({icon:vaultIcons.check,title:'Отметить сезон просмотренным',
-                    subtitle:'Уже вышло · '+episodeCount(released.length),run:function(){save('mark');}});
+                options.push({icon:vaultIcons.check,title:'Отметить просмотренным',run:function(){save('mark');}});
             if(state.episodes.length)
-                options.push({icon:vaultIcons.restart,title:'Снять отметки сезона',
-                    subtitle:'Отмечено вручную · '+episodeCount(state.episodes.length),run:function(){save('clear');}});
+                options.push({icon:vaultIcons.restart,title:'Снять отметки сезона',run:function(){save('clear');}});
             if(!options.length){
                 describe();
                 return note(known?'Нет серий с подтверждённым выходом':'Не удалось получить даты выхода серий');
             }
             drawerOpen=true;
-            dismissDrawer=vaultDrawer({title:g.title,subtitle:title,rows:options,
+            var details=[title];
+            if(released.length)details.push('Вышло '+episodeCount(released.length));
+            if(state.episodes.length)details.push('Отмечено вручную '+state.episodes.length);
+            dismissDrawer=vaultDrawer({title:g.title,subtitle:details.join(' · '),rows:options,
                 footer:'Таймкоды и статус сериала сохранятся.',cancel:restore,
                 closed:function(){drawerOpen=false;dismissDrawer=null;}});
         }

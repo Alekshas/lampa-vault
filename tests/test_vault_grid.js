@@ -248,7 +248,7 @@ vm.runInNewContext(instrument(fs.readFileSync('plugin.js','utf8'), `
 const finale={...seen,hash:'final',lastWatched:10};
 const premiere={3:{count:11},4:{count:10,last:{number:1,date:'2021-01-19'}}};
 const newShow=seasons([finale],premiere);
-assert.equal(newShow.caption,'Новый сезон · С4 Э1');
+assert.equal(newShow.caption,'Вышла · С4 · Серия 1');
 assert.equal(newShow.quick.action,'search');
 assert.equal(newShow.quick.season,4);
 assert.equal(newShow.quick.number,1);
@@ -307,18 +307,18 @@ console.log('Confirmed season finales, search, download, local/archived sources 
     const announced={3:{count:12,next:{number:12,date:'2025-06-11'}}};
     assert.ok(seasons([finale],announced,[],waiting,before,null,'2025-06-11').waiting);
     const aired=seasons([finale],announced,[],waiting,before,null,'2025-06-12');
-    assert.equal(vaultLabel(aired,waitingTab).text,'Вышла С3 Э12');
+    assert.equal(vaultLabel(aired,waitingTab).text,'Вышла · С3 · Серия 12');
     assert.equal(aired.quick.action,'search');
     for(const [rows,view] of [[[finale],[]],[[{...finale,archived:true}],[]],[[],[viewedFinale]]]){
         const upcoming=seasons(rows,planned,view);
         assert.deepEqual(tabsFor(upcoming),upcoming.rows.length?waitingWithFile:waitingList);
         assert.equal(upcoming.quick,undefined);
         assert.equal(vaultLabel(upcoming,waitingTab).mark,'date');
-        assert.match(vaultLabel(upcoming,allTab).text,/С3 Э12 · 1 марта/);
+        assert.match(vaultLabel(upcoming,allTab).text,/С3 · Серия 12 · 1 марта/);
         assert.equal(vaultList([upcoming],waitingTab,1,0).length,0);
         assert.equal(vaultList([upcoming],waitingTab,2,0).length,1);
         assert.equal(seasons(rows,planned,view,{},0,'home').length,0);
-        assert.match(seasons(rows,newSeason,view).caption,/С4 Э1 · 4 апреля/);
+        assert.match(seasons(rows,newSeason,view).caption,/С4 · Серия 1 · 4 апреля/);
         assert.equal(seasons(rows,{3:{count:11},4:{count:8}},view).caption,'Ожидается сезон 4');
         assert.equal(seasons(rows,{3:{count:11}},view).waiting,false);
         const pending=seasons(rows,{},view,waiting,before);
@@ -392,7 +392,7 @@ console.log('Waiting: same-season releases, premieres, manual overrides, home ro
     assert.deepEqual(tabsFor(tracked({...old,0:{count:1,date:'2025-01-14'}})),['Просмотрено','Все']);
     assert.equal(tracked(announced).caption,'Ожидается сезон 3');
     assert.deepEqual(tabsFor(tracked(future)),waitingTabs);
-    assert.match(tracked(future).caption,/С3 Э1 · 21 января/);
+    assert.match(tracked(future).caption,/С3 · Серия 1 · 21 января/);
     assert.equal(tracked(future,{mode:'card'}).upcoming.season,3);
     assert.equal(tracked(future,{day:'2025-01-21'}).fresh,false);
     assert.equal(tracked(future,{day:'2025-01-22'}).fresh,true);
@@ -400,7 +400,7 @@ console.log('Waiting: same-season releases, premieres, manual overrides, home ro
     assert.equal(tracked(ready,{mode:'card'}).next.action,'search');
     assert.equal(tracked(ready,{mode:'play'}),undefined);
     assert.equal(tracked(ready,{mode:'home'}).length,0);
-    assert.equal(tracked(ready).caption,'Новый сезон · С3 Э1');
+    assert.equal(tracked(ready).caption,'Вышла · С3 · Серия 1');
     assert.equal(vaultLabel(tracked(ready),waiting).tone,'fresh');
     assert.equal(tracked(ready,{at:stamp(16)}).airDate,'2025-01-23');
     assert.equal(tracked(ready,{at:stamp(16)}).quick,undefined);
@@ -451,7 +451,7 @@ console.log('Waiting: same-season releases, premieres, manual overrides, home ro
     assert.equal(sparse.quick,undefined);
     assert.equal(tracked(batch,{mode:'card'}).title,undefined);
     const first=tracked(batch,{details});
-    assert.equal(first.caption,'Вышла С2 Э3');
+    assert.equal(first.caption,'Вышла · С2 · Серия 3');
     assert.equal(first.quick.number,3);
     assert.equal(first.airDate,'2025-01-12');
     assert.equal(tracked(batch,{details,at:stamp(19)}).watched,true);
@@ -666,6 +666,134 @@ assert.equal(next.poster.percent,0);
 assert.equal(vaultLabel({...removed,quick:{poster}},0).text,poster.text);
 assert.equal(vaultLabel({...removed,quick:{poster}},1).position,undefined);
 console.log('Poster positions, original video order including skipped items, silent next episode and single-file clock OK');
+
+// Exercise the rendered text, not just the data returned by vaultLabel.
+// Keep native poster and focus nodes alive through repeated in-place updates.
+{
+    const empty={length:0,first(){return this;},remove(){}};
+    class Element {
+        constructor(classes=''){
+            this[0]=this;this.length=1;
+            this.classes=new Set(classes.split(' '));this.attrs={};this.style={};
+            this.empty();
+        }
+        first(){return this;}
+        closest(){return this.parent;}
+        find(selector){
+            for(const child of this.items){
+                if(child.classes.has(selector.slice(1)))return child;
+                const nested=child.find(selector);
+                if(nested.length)return nested;
+            }
+            return empty;
+        }
+        querySelector(selector){return this.find(selector)[0];}
+        append(child){this.items.push(child);child.parent=this;return this;}
+        appendTo(parent){parent.append(this);return this;}
+        insertAfter(bar){return this.appendTo(bar.parent);}
+        children(){return this.items[0];}
+        remove(){this.parent.items.splice(this.parent.items.indexOf(this),1);}
+        empty(){this.value='';this.items=[];return this;}
+        html(){return this.empty();} // Glyphs have no readable text.
+        text(v){
+            if(v===undefined)return this.value+this.items.map(child=>child.text()).join('');
+            this.empty().value=v;return this;
+        }
+        toggleClass(name,on){if(on)this.classes.add(name);else this.classes.delete(name);return this;}
+        attr(k,v){this.attrs[k]=v;return this;}
+        removeAttr(k){delete this.attrs[k];return this;}
+        css(k,v){this.style[k]=v;return this;}
+    }
+    function jq(markup){
+        if(typeof markup!=='string')return markup;
+        const node=new Element(/class="([^"]+)"/.exec(markup)?.[1]);
+        if(markup.includes('><span></span>'))node.append(new Element());
+        return node;
+    }
+    let ui, day=11;
+    class Clock extends Date{
+        constructor(...args){super(...(args.length?args:[2025,4,day,12]));}
+        static now(){return +new Clock();}
+    }
+    const source=fs.readFileSync('plugin.js','utf8');
+    vm.runInNewContext(instrument(source,`
+        jq=window.jQuery;
+        L={Favorite:{full:function(){return {card:[{id:7,name:'Series',media_type:'tv',vote_average:8.57}],viewed:[7]};}}};
+        vaultDates['mark:7:tv']=+new Date(2025,4,10,12);
+        seasonHints['ln-tv-7']={1:{count:1,next:{number:1,date:'2025-05-14'}}};
+        capture({vaultPaint,vaultHint,cardActions,vaultEntries,notice:function(task){
+            cache=[task];
+            seasonHints[task.key]={3:{last:{number:12,date:'2025-05-14'}}};
+            notices[task.key]=noticeFor(task.key);
+        }});
+    `,true),{window:{jQuery:jq},location:{},Date:Clock,capture:v=>ui=v});
+    const card=new Element('card focus'), view=new Element('card__view').appendTo(card);
+    const title=new Element('card__title').text('Series').appendTo(card);
+    const panel=new Element('full-start__right'), bar=new Element('ln-actions').appendTo(panel);
+    card.lvPoster={name:'Series'};
+    const paint=(entry,tab)=>ui.vaultPaint(card,entry,vaultTabs.indexOf(tab));
+    const track=()=>view.find('.lv-position-track');
+    for(const [d,expected,released] of [[11,'С1 · Серия 1 · 14 мая',false],[15,'Вышла · С1 · Серия 1',true]]){
+        day=d;
+        const entry=ui.vaultEntries()[0];
+        for(const tab of ['Продолжение следует','Все']){
+            paint(entry,tab);
+            assert.equal(view.text(),expected);
+            assert.equal(view.find('.lv-position-text').classes.has('lv-news'),released);
+            assert.equal(track().length,0);
+            assert.equal(title.attrs['data-lv-score'],'8.6');
+            assert.equal(title.text(),'Series');
+            assert.ok(card.classes.has('lv-rated') && card.classes.has('focus'));
+            assert.equal(card.find('.card__view'),view);
+        }
+        ui.vaultHint(bar,entry.key,[],ui.cardActions(entry.key,[]));
+        assert.equal(panel.text(),expected);
+        assert.equal(panel.find('.lv-hint').classes.has('lv-fresh'),released);
+    }
+    const watching={...removed,caption:'С12 · Серия 123 · 1:02:03',progress:{percent:42}};
+    paint(watching,'Смотрю');
+    assert.equal(view.text(),watching.caption);
+    assert.equal(view.find('.lv-clock').text(),' · 1:02:03');
+    assert.equal(track().children().style.width,'42%');
+    assert.ok(!track().classes.has('lv-loading'));
+    const gb=1024**3;
+    const download={...movie,rows:[{...partial,size:16*gb,left:8*gb}]};
+    paint({...movie,rows:[{...partial,size:16*gb,left:16*gb,progress:0}]},'Скачанные');
+    assert.equal(track().children().style.width,'0%');
+    paint(download,'Скачанные');
+    assert.equal(view.text(),'50% · 8,0\u00a0ГБ');
+    assert.ok(track().classes.has('lv-loading'));
+    assert.equal(track().children().style.width,'50%');
+    const line=view.find('.lv-position-text');
+    paint({...download,card:{vote_average:9.6}},'Скачанные');
+    assert.equal(title.attrs['data-lv-score'],'9.6');
+    assert.equal(view.find('.lv-position-text'),line);
+    paint({...movie,rows:[{...active,size:16*gb}]},'Скачанные');
+    assert.equal(view.text(),'16,0\u00a0ГБ');
+    assert.equal(track().length,0);
+    paint({...queued,card:{release_date:'1997-04-04',vote_average:0}},'На потом');
+    assert.equal(view.find('.lv-position').length,0);
+    assert.equal(card.text(),'Series');
+    assert.equal(title.attrs['data-lv-score'],undefined);
+    assert.ok(!card.classes.has('lv-rated') && card.classes.has('focus'));
+
+    // A dated continuation with local files is shown on the existing action.
+    const planned={3:{count:12,next:{number:12,date:'2099-03-01'}}};
+    const next=seasons([finale],planned,[],{},0,'card');
+    assert.equal(next.next.action,'date');
+    assert.match(next.hint,/^С3 · Серия 12 · 1 марта/);
+    // The full page also shows notices for downloads without a Viewed mark.
+    const task={...finale,key:'ln-tv-42',history:{}};
+    ui.notice(task);
+    ui.vaultHint(bar,task.key,[task],{});
+    assert.equal(panel.text(),'Вышла · С3 · Серия 12');
+    assert.ok(panel.find('.lv-hint').classes.has('lv-fresh'));
+    assert.match(source,/\.lv-rated \.card__vote\{display:none/);
+    assert.match(source,/\.card__title\[data-lv-score\]:after\{content:attr\(data-lv-score\)/);
+    assert.match(source,/\.lv-position-text\.lv-news\{color:#99f5c5/);
+    assert.match(source,/\.lv-hint\.lv-fresh\{color:#99f5c5/);
+}
+console.log('Vault poster and full-card captions, ratings, download bars and in-place updates OK');
 
 // Capture the same non-bubbling event that the native Favorites button handles.
 for(const [panel,card,readOnly] of [['.full-start__buttons',{id:7,title:'Film'}],
