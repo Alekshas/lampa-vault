@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -252,8 +253,7 @@ assert json.loads(request('/_nas/files','POST',dict(hash=task['hash']))[1])['his
 assert request('/_nas_file/'+task['hash']+'/demo.mp4')[0]==404
 """
 
-def main():
-    image='lampa-vault-test:'+Path('VERSION').read_text().strip()
+def main(image,app=None):
     cmd=['docker','compose','-p','lncheck'+uuid.uuid4().hex[:12]]
     cfg=subprocess.check_output(cmd+['-f','fixtures/lampac.yml','config','--format','json'],
                                 env=dict(os.environ,NAS_IP='192.168.10.20',QBT_PASSWORD='fixture'))
@@ -264,6 +264,8 @@ def main():
     nas=dict(image=image,read_only=True,cap_drop=['ALL'],environment=env,
              tmpfs=[p+':uid=1000,gid=1000,mode=0700' for p in ('/state','/tmp','/data/torrents/lampa')],
              entrypoint=['python','-B','-c',SEED])
+    if app:
+        nas['volumes']=[dict(type='bind',source=app,target='/app',read_only=True)]
     lampac=dict(image=image,read_only=True,cap_drop=['ALL'],entrypoint=['python','-B','-c',MOCK],
                 networks=dict(default=dict(aliases=['qbittorrent'])))
     with tempfile.TemporaryDirectory() as folder:
@@ -290,4 +292,4 @@ def main():
             run('down','--timeout','2')
 
 if __name__=='__main__':
-    main()
+    main(*sys.argv[1:])

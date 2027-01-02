@@ -80,6 +80,33 @@ def prepare_kit(root,version):
     return ZipFile(build.prepare_release(version,root))
 
 class ReleaseTest(unittest.TestCase):
+    def test_local_docker_pulls_only_the_public_runtime(self):
+        labels={'org.opencontainers.image.version':'1.2.3'}
+        metadata=json.dumps([{'Config':{'Labels':labels}}])
+        image=build.IMAGE+':1.2.3'
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,GITHUB_ACTIONS='false'), \
+                patch.object(build,'run',side_effect=['',metadata]) as run:
+            root=Path(tmp)
+            actual,app=build.test_image(Path.cwd(),root/'context','1.2.4','1.2.3')
+            self.assertEqual([c.args for c in run.call_args_list],
+                             [('docker','pull',image),('docker','image','inspect',image)])
+            self.assertEqual(actual,image)
+            self.assertEqual({p.name for p in app.iterdir()},set(build.APP_FILES))
+            self.assertEqual((app/'plugin.js').read_bytes(),Path('plugin.js').read_bytes())
+            self.assertFalse(any(p.stat().st_mode & 0o222 for p in app.iterdir()))
+
+    def test_published_image_requires_the_tag_commit_and_no_overlay(self):
+        for revision in ('other','tested'):
+            labels={'org.opencontainers.image.version':b.VERSION,'org.opencontainers.image.revision':revision}
+            metadata=json.dumps([{'Config':{'Labels':labels}}])
+            with patch.object(build,'run',side_effect=['',metadata,'tested\n']) as run:
+                if revision=='other':
+                    self.assertRaises(SystemExit,build.test_image,Path('.'),Path('.'),b.VERSION,published=True)
+                else:
+                    self.assertEqual(build.test_image(Path('.'),Path('.'),b.VERSION,published=True),
+                                     (build.IMAGE+':'+b.VERSION,None))
+                run.assert_called_with('git','rev-parse','--verify','refs/tags/v'+b.VERSION+'^{commit}')
+
     def test_release_tag_and_changelog(self):
         build.check_tag(b.VERSION,'v'+b.VERSION)
         with self.assertRaises(SystemExit):

@@ -27,6 +27,7 @@ TESTS=('test.py','test_archives.py','test_qbt_url.py','test_history_start.py','t
 DEPLOY=('deploy/compose.yml','deploy/portainer/START.txt','deploy/portainer/HELP.txt',
         'deploy/portainer/portainer.env.example')
 PLATFORMS=('linux/amd64','linux/arm64')
+APP_FILES=('plugin.js',)+tuple(Path(n).name for n in RUNTIME)
 REPOSITORY='alekshas/lampa-vault'
 IMAGE='ghcr.io/'+REPOSITORY
 VERSION_PATTERN=r'[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta)\.[0-9]+)?'
@@ -180,15 +181,48 @@ def publish(folder, version, builder):
     with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
         summary.write(f'`{tag}` · linux/amd64, linux/arm64\n\n`{digest}`\n')
 
+def test_image(work, folder, version, base_version=None, published=False):
+    """Build only on the Actions runner. Local Docker uses the same GHCR image as the NAS."""
+    if (os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('GITHUB_REPOSITORY')=='Alekshas/lampa-vault'
+            and not published and not base_version):
+        image='lampa-vault-test:'+version
+        run('docker','build','--tag',image,str(folder))
+        return image,None
+    tag=base_version or version
+    image=IMAGE+':'+tag
+    print('Загружаю',image,flush=True)
+    run('docker','pull',image)
+    meta=json.loads(run('docker','image','inspect',image))[0]
+    labels=meta['Config'].get('Labels') or {}
+    if labels.get('org.opencontainers.image.version')!=tag:
+        raise SystemExit('Unexpected image version for '+image)
+    if published:
+        commit=run('git','rev-parse','--verify','refs/tags/v'+tag+'^{commit}').strip()
+        if labels.get('org.opencontainers.image.revision')!=commit:
+            raise SystemExit('Unexpected image revision for '+image)
+        return image,None
+    # Only the public /app payload belongs in the container, never the checkout.
+    app=folder.parent/'app'
+    app.mkdir()
+    for name in APP_FILES:
+        shutil.copyfile(work/name,app/name)
+        (app/name).chmod(0o444)
+    app.chmod(0o755)
+    return image,app
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--local',action='store_true')
+    mode.add_argument('--published',action='store_true',help='Test the published version without mounting local code')
+    parser.add_argument('--base-version',help='Published GHCR version for --local before the new tag exists')
     mode.add_argument('--push',action='store_true')
     mode.add_argument('--prepare-release',action='store_true',help='Update Compose image tags and create the Portainer ZIP')
     parser.add_argument('--builder')
     parser.add_argument('--tag')
     args=parser.parse_args()
+    if args.base_version is not None and (not args.local or not re.fullmatch(VERSION_PATTERN,args.base_version)):
+        parser.error('Use --base-version X.Y.Z with --local')
     # A manual retry uses the current workflow but only the tested tag's files.
     event,ref=os.getenv('GITHUB_EVENT_NAME'),os.getenv('GITHUB_REF')
     if args.push and not (args.tag and args.builder and os.getenv('GITHUB_ACTIONS')=='true'
@@ -228,21 +262,28 @@ def main():
                       'test_media_duration.py','test_infuse.py'):
             result=run_test(suite,'-v')
             print(suite,next(line for line in result.splitlines() if line.startswith('Ran ')),flush=True)
-        if not args.local:
+        if not (args.local or args.published):
             return
         if any(source_file(ROOT,n).read_bytes()!=(folder/n).read_bytes() for n in PUBLIC):
             raise SystemExit('Build inputs changed during tests')
-        local='lampa-vault-test:'+version
-        print('Локальная сборка и проверка контейнера без доступа к сети',flush=True)
-        run('docker','build','--tag',local,str(folder))
-        flags=['docker','run','--rm','--network','none','--read-only','--cap-drop=ALL',
+        image,app=test_image(work,folder,version,args.base_version,args.published)
+        print('Проверяю контейнер без сети',image,'с локальным /app' if app else 'без подмены файлов',flush=True)
+        mount=['--mount','type=bind,source='+str(app)+',target=/app,readonly'] if app else []
+        flags=['docker','run','--rm','--pull','never',*mount,'--network','none','--read-only','--cap-drop=ALL',
                '--security-opt=no-new-privileges','--tmpfs','/tmp:uid=1000,gid=1000,mode=0700,size=64m',
                '--volume','/state','-e','NAS_HOST=127.0.0.1:9121','-e','NAS_SUBNET=127.0.0.0/8',
                '-e','NAS_GATEWAY=127.0.0.1','-e','EXTRA_ORIGINS=http://127.0.0.1:9118',
-               '--entrypoint','python',local,'-B','-u','-c']
+               '--entrypoint','python',image,'-B','-u','-c']
+        if args.published:
+            expected={n:hashlib.sha256((work/n).read_bytes()).hexdigest() for n in APP_FILES}
+            actual=run(*flags,'import hashlib,json,pathlib,sys\n'
+                       'print(json.dumps({n:hashlib.sha256(pathlib.Path(n).read_bytes()).hexdigest() for n in sys.argv[1:]}))',
+                       *APP_FILES)
+            if json.loads(actual)!=expected:
+                raise SystemExit('Published /app does not match the tested sources')
         run(*flags,(work/'smoke.py').read_text())
-        print('CONTAINER OK',local,flush=True)
-        print(run_test('test_split.py').strip(),flush=True)
+        print('CONTAINER OK',image,flush=True)
+        print(run_test('test_split.py',image,*([str(app)] if app else [])).strip(),flush=True)
 
 if __name__=='__main__':
     main()
