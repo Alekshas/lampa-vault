@@ -856,3 +856,36 @@ const bundle=fs.readFileSync('plugin.js','utf8');
 assert.match(bundle,/@media\(max-width:600px\)\{[^@]*?\.lv-drawer\{width:100%\}/);
 assert.doesNotMatch(bundle,/@media\(max-aspect-ratio:1\/1\)\{[^@]*?\.lv-drawer\{width:100%\}/);
 console.log('Full-card Favorites drawer, native fallback, focus and independent bookmark actions OK');
+
+// Existing Timeline data can come from older clients, bypassing the playback clock.
+// Both explicit card links and the legacy original-title hash must tolerate previews.
+{
+    const film={id:7,title:'Film',original_title:'Original Film'};
+    let entry;
+    vm.runInNewContext(instrument(bundle,`
+        capture(function(marks,view,rows){
+            cache=rows || [];
+            L={Favorite:{full:function(){return Object.assign({card:[film],history:[7]},marks);}},
+                Storage:{get:function(k){return k==='file_view'?view:{};}},
+                Utils:{hash:function(title){return title===film.original_title?71:0;}}};
+            return vaultEntries()[0];
+        });
+    `,true),{window:{},location:{},film,capture:v=>entry=v});
+    for(const linked of [true,false]){
+        const point={time:29,duration:5400,percent:1,updated:50};
+        if(linked)point.card='movie_7';
+        const view={71:point}, before=JSON.stringify(view);
+        assert.deepEqual(tabsFor(entry({},view)),['Все'],linked?'linked preview':'legacy preview');
+        assert.deepEqual(tabsFor(entry({book:[7]},view)),['На потом','Все']);
+        assert.deepEqual(tabsFor(entry({},view,[{...active,key:movie.key}])),['Скачанные','На потом','Все']);
+        assert.deepEqual(tabsFor(entry({look:[7]},view)),['Смотрю','Все']);
+        assert.deepEqual(tabsFor(entry({viewed:[7]},view)),['Просмотрено','Все']);
+        assert.equal(entry({},view,[local]).quick.id,0,'a preview cannot displace an older file position');
+        assert.equal(JSON.stringify(view),before);
+        assert.equal(entry({},{71:{...point,time:1,percent:0}}).watching,false);
+        assert.equal(entry({},{71:{...point,time:28,duration:9000,percent:0}}).watching,false);
+        assert.equal(entry({},{71:{...point,time:30}}).watching,true);
+        assert.equal(entry({},{71:{...point,time:0,percent:100}}).watched,true);
+    }
+}
+console.log('Short movie previews, Timeline hashes, exact 30-second boundary and manual marks OK');

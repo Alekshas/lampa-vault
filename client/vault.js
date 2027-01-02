@@ -145,6 +145,9 @@ function vaultProfile(focus){
     var viewed=vaultLocal() && L.Storage && L.Storage.get && L.Storage.get('file_view','{}') || {};
     function accept(key,p){
         if((focus && focus!==key) || !p || p.profile>0 || !started(p))return;
+        // A short Timeline preview can arrive from an older client. Keep it
+        // in Lampa, but don't let it override a movie's actual file position.
+        if(key.indexOf('ln-movie-')===0 && !finished(p) && p.time>0 && p.time*1000<watchMinimum)return;
         if(key.indexOf('ln-tv-')===0){
             if(p.season==null || !vaultEpisode(p.season,p.episode))return;
             (episodes[key] || (episodes[key]=[])).push(p);
